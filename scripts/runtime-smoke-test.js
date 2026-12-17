@@ -15,6 +15,7 @@ main().catch((error) => {
 
 async function main() {
   testRouteRuleMatching();
+  const sessionChecks = testSessionLifecycle();
 
   const browserPath = resolveBrowserPath();
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "rsl-runtime-smoke-"));
@@ -37,6 +38,8 @@ async function main() {
         "extension service worker loaded",
         "content script initialized on www.reddit.com",
         "feed include/exclude route rules matched popular, home, specific subreddits, and active lockouts",
+        "home sorts, subreddit sorts, multireddits, and custom feeds map to counted routes",
+        ...sessionChecks,
         "settings and local route state round-tripped",
         "popup loaded without inline-script CSP failure"
       ]
@@ -172,6 +175,436 @@ function testRouteRuleMatching() {
   excludedStart.currentRoute = getRouteInfo("/r/technology");
   excludedStart.start();
   assert(excludedStart.enabled === false, "Excluded subreddit should not start limiter solely because a global lockout is active.");
+
+  const routeKey = (pathname) => {
+    const route = getRouteInfo(pathname);
+    return route.countable ? route.key : "not counted";
+  };
+  for (const [pathname, key] of [
+    ["/new/", "home"],
+    ["/hot", "home"],
+    ["/top/", "home"],
+    ["/rising/", "home"],
+    ["/controversial/", "home"],
+    ["/r/pics/best/", "subreddit:pics"],
+    ["/r/pics+aww/", "subreddit:pics+aww"],
+    ["/r/pics+aww/new/", "subreddit:pics+aww"],
+    ["/user/someone/m/myfeed/", "multi:someone/myfeed"],
+    ["/user/someone/m/myfeed/top/", "multi:someone/myfeed"],
+    ["/me/m/myfeed/", "multi:me/myfeed"],
+    ["/r/pics/comments/abc123/title/", "not counted"]
+  ]) {
+    assert(routeKey(pathname) === key, `Expected ${pathname} to count as ${key}, got ${routeKey(pathname)}.`);
+  }
+}
+
+// Loads the real content script and popup into node VMs that share one fake chrome.storage,
+// a fake clock, and a small fake DOM, then drives whole break/reset/multi-tab scenarios.
+function testSessionLifecycle() {
+  const vm = require("node:vm");
+  const contentSource = fs.readFileSync(path.join(EXTENSION_ROOT, "content-scripts", "reddit-limiter.js"), "utf8");
+  const popupSource = fs.readFileSync(path.join(EXTENSION_ROOT, "popup", "popup.js"), "utf8");
+  const STATE_KEY = "redditScrollLimiterState";
+  const BLOCKING_UI_IDS = ["reddit-scroll-limiter-overlay", "reddit-scroll-limiter-feed-card"];
+  const MINUTE = 60000;
+  const failures = [];
+  const passed = [];
+
+  const withFallback = (object) => new Proxy(object, {
+    get: (target, key, receiver) => (key in target || typeof key === "symbol" ? Reflect.get(target, key, receiver) : () => null)
+  });
+
+  class FakeElement {
+    constructor(tagName) {
+      const classes = new Set();
+      this.tagName = String(tagName).toUpperCase();
+      this.id = "";
+      this.className = "";
+      this.textContent = "";
+      this.hidden = false;
+      this.value = "";
+      this.checked = false;
+      this.children = [];
+      this.attributes = [];
+      this.parentElement = null;
+      this.dataset = {};
+      this.attrs = {};
+      this.style = { setProperty() {}, removeProperty() {}, getPropertyValue: () => "" };
+      this.classList = {
+        add: (...names) => names.forEach((name) => classes.add(name)),
+        remove: (...names) => names.forEach((name) => classes.delete(name)),
+        contains: (name) => classes.has(name),
+        toggle: (name, force = !classes.has(name)) => {
+          if (force) classes.add(name); else classes.delete(name);
+          return force;
+        }
+      };
+      return withFallback(this);
+    }
+
+    get parentNode() { return this.parentElement; }
+    get isConnected() {
+      let node = this;
+      while (node.parentElement) node = node.parentElement;
+      return node.tagName === "HTML";
+    }
+    get nextSibling() {
+      const siblings = this.parentElement ? this.parentElement.children : [];
+      return siblings[siblings.indexOf(this) + 1] || null;
+    }
+    append(...nodes) { nodes.filter((node) => node && typeof node === "object").forEach((node) => this.appendChild(node)); }
+    appendChild(node) { return this.insertBefore(node, null); }
+    prepend(...nodes) { nodes.reverse().forEach((node) => this.insertBefore(node, this.children[0] || null)); }
+    insertBefore(node, reference) {
+      node.remove();
+      const index = this.children.indexOf(reference);
+      node.parentElement = this;
+      if (index < 0) this.children.push(node); else this.children.splice(index, 0, node);
+      return node;
+    }
+    before(...nodes) { nodes.forEach((node) => this.parentElement?.insertBefore(node, this)); }
+    after(...nodes) { nodes.reverse().forEach((node) => this.parentElement?.insertBefore(node, this.nextSibling)); }
+    remove() {
+      if (this.parentElement) {
+        this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
+        this.parentElement = null;
+      }
+    }
+    replaceWith(node) { this.parentElement?.insertBefore(node, this); this.remove(); }
+    replaceChildren(...nodes) { [...this.children].forEach((child) => child.remove()); this.append(...nodes); }
+    setAttribute(name, value) { this.attrs[name] = String(value); }
+    getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+    hasAttribute(name) { return name in this.attrs; }
+    removeAttribute(name) { delete this.attrs[name]; }
+    contains(node) {
+      for (let current = node; current; current = current.parentElement) {
+        if (current === this) return true;
+      }
+      return false;
+    }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    closest() { return null; }
+    matches() { return false; }
+    getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }; }
+    addEventListener() {}
+    removeEventListener() {}
+    focus() {}
+  }
+
+  const findById = (root, id) => {
+    if (root.id === id) return root;
+    for (const child of root.children) {
+      const found = findById(child, id);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  function createWorld(settings = {}, localState) {
+    const world = { clock: Date.UTC(2026, 0, 1, 12), localWrites: 0 };
+    let timers = [];
+    let nextTimerId = 1;
+    const store = {
+      sync: { postLimit: 3, lockoutMinutes: 30, resetAfterMinutes: 30, limitMode: "posts", ...settings },
+      local: localState ? { [STATE_KEY]: localState } : {}
+    };
+    const listeners = [];
+    const system = { frozen: false, closed: false };
+    const copy = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+    const FakeDate = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [world.clock])); }
+      static now() { return world.clock; }
+    };
+    const schedule = (owner, fn, ms, every) => {
+      const id = nextTimerId++;
+      timers.push({ id, owner, fn, every, at: world.clock + Math.max(0, Number(ms) || 0) });
+      return id;
+    };
+    const timerApi = (owner) => ({
+      setTimeout: (fn, ms) => schedule(owner, fn, ms, 0),
+      setInterval: (fn, ms) => schedule(owner, fn, ms, Math.max(1, Number(ms) || 0)),
+      clearTimeout: (id) => { timers = timers.filter((timer) => timer.id !== id); },
+      clearInterval: (id) => { timers = timers.filter((timer) => timer.id !== id); },
+      requestAnimationFrame: (fn) => schedule(owner, fn, 16, 0)
+    });
+    const systemTimers = timerApi(system);
+
+    world.advance = (ms) => {
+      const end = world.clock + ms;
+      for (;;) {
+        const due = timers
+          .filter((timer) => !timer.owner.frozen && !timer.owner.closed && timer.at <= end)
+          .sort((a, b) => a.at - b.at)[0];
+        if (!due) break;
+        world.clock = Math.max(world.clock, due.at);
+        if (due.every) due.at = world.clock + due.every; else timers = timers.filter((timer) => timer !== due);
+        due.fn();
+      }
+      world.clock = end;
+    };
+    world.state = () => copy(store.local[STATE_KEY]) || {};
+
+    const area = (name) => ({
+      get(keys, callback) {
+        const items = {};
+        for (const key of [].concat(keys)) {
+          if (key in store[name]) items[key] = copy(store[name][key]);
+        }
+        systemTimers.setTimeout(() => callback(items), 0);
+      },
+      set(items, callback) {
+        if (name === "local") world.localWrites += 1;
+        const changes = {};
+        for (const [key, value] of Object.entries(items)) {
+          changes[key] = { oldValue: copy(store[name][key]), newValue: copy(value) };
+          store[name][key] = copy(value);
+        }
+        systemTimers.setTimeout(() => {
+          for (const listener of listeners) {
+            if (!listener.owner.closed) listener.fn(copy(changes), name);
+          }
+          if (callback) callback();
+        }, 0);
+      }
+    });
+    const chromeFor = (owner) => ({
+      storage: {
+        sync: area("sync"),
+        local: area("local"),
+        onChanged: { addListener: (fn) => listeners.push({ owner, fn }) }
+      },
+      runtime: { lastError: undefined, getManifest: () => ({ name: "Reddit Scroll Limiter" }) },
+      tabs: { query: (_query, callback) => callback([]), reload() {} }
+    });
+
+    world.openTab = (url) => {
+      const owner = { frozen: false, closed: false };
+      const parsed = new URL(url);
+      const documentElement = new FakeElement("html");
+      const body = new FakeElement("body");
+      documentElement.append(new FakeElement("head"), body);
+      const document = withFallback({
+        documentElement,
+        body,
+        visibilityState: "visible",
+        hidden: false,
+        readyState: "complete",
+        createElement: (tag) => new FakeElement(tag),
+        getElementById: (id) => findById(documentElement, id),
+        querySelector: (selector) => (selector.startsWith("#") ? findById(documentElement, selector.slice(1)) : null),
+        querySelectorAll: () => [],
+        contains: (node) => documentElement.contains(node),
+        addEventListener() {},
+        removeEventListener() {}
+      });
+      const location = {};
+      const setLocation = (next) => {
+        const target = new URL(next, location.href);
+        Object.assign(location, { href: target.href, pathname: target.pathname, hostname: target.hostname, host: target.host, search: target.search });
+      };
+      setLocation(parsed.href);
+      let viewCallback = null;
+      const context = {
+        console,
+        URL,
+        Date: FakeDate,
+        chrome: chromeFor(owner),
+        document,
+        location,
+        Node: { ELEMENT_NODE: 1 },
+        IntersectionObserver: class { constructor(callback) { viewCallback = callback; } observe() {} unobserve() {} disconnect() {} },
+        MutationObserver: class { observe() {} disconnect() {} },
+        ResizeObserver: class { observe() {} disconnect() {} },
+        innerWidth: 1200,
+        innerHeight: 900,
+        scrollY: 0,
+        scrollTo() {},
+        addEventListener() {},
+        removeEventListener() {},
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        getComputedStyle: () => ({ getPropertyValue: () => "" }),
+        ...timerApi(owner)
+      };
+      context.window = context;
+      vm.createContext(context);
+      vm.runInContext(contentSource, context);
+      world.advance(0);
+
+      return {
+        navigate: (next) => setLocation(next),
+        see(ids) {
+          assert(viewCallback, "The limiter never started watching posts on this page.");
+          viewCallback(ids.map((id) => {
+            const post = new FakeElement("shreddit-post");
+            post.href = `https://www.reddit.com/r/x/comments/${id}/title/`;
+            body.append(post);
+            return { isIntersecting: true, intersectionRatio: 1, target: post };
+          }));
+        },
+        blocked: () => BLOCKING_UI_IDS.some((id) => findById(documentElement, id)),
+        freeze: () => { owner.frozen = true; },
+        thaw: () => { owner.frozen = false; }
+      };
+    };
+
+    world.openPopup = () => {
+      const owner = { frozen: false, closed: false };
+      const elements = new Map();
+      const element = (key) => {
+        if (!elements.has(key)) elements.set(key, new FakeElement("div"));
+        return elements.get(key);
+      };
+      const readyListeners = [];
+      const document = withFallback({
+        body: element("body"),
+        documentElement: element("html"),
+        getElementById: element,
+        querySelector: element,
+        querySelectorAll: () => [],
+        createElement: (tag) => new FakeElement(tag),
+        addEventListener: (type, fn) => { if (type === "DOMContentLoaded") readyListeners.push(fn); }
+      });
+      const context = { console, URL, Date: FakeDate, chrome: chromeFor(owner), document, ...timerApi(owner) };
+      context.window = context;
+      vm.createContext(context);
+      vm.runInContext(`${popupSource}\n;globalThis.__popup = { resetCurrentSession, cleanupExpiredState };`, context);
+      readyListeners.forEach((fn) => fn({ type: "DOMContentLoaded" }));
+      world.advance(0);
+      return { ...context.__popup, close: () => { owner.closed = true; } };
+    };
+
+    return world;
+  }
+
+  const scenario = (name, run) => {
+    try {
+      run();
+      passed.push(name);
+    } catch (error) {
+      failures.push(`${name}: ${error.message}`);
+    }
+  };
+  const minutesLeft = (world) => {
+    const lockedUntil = world.state().globalLockedUntil;
+    return lockedUntil ? `${Math.round((lockedUntil - world.clock) / MINUTE)} min` : "none";
+  };
+  const expectFreshCount = (world, tab, label) => {
+    tab.see(["fresh1", "fresh2"]);
+    world.advance(1000);
+    assert(!tab.blocked() && !world.state().globalLockedUntil, `${label}: 2 new posts with limit 3 started a break (${minutesLeft(world)} left), so the old count survived.`);
+  };
+
+  scenario("Reset session in the popup ends the break and restarts the count", () => {
+    const world = createWorld();
+    const tab = world.openTab("https://www.reddit.com/");
+    tab.see(["a", "b", "c"]);
+    world.advance(1000);
+    assert(tab.blocked(), "Seeing 3 posts with limit 3 did not start a break.");
+    world.advance(10 * MINUTE);
+    const popup = world.openPopup();
+    popup.resetCurrentSession();
+    world.advance(1000);
+    assert(!tab.blocked(), `The break UI stayed up after Reset session (break ${minutesLeft(world)} left).`);
+    assert(!world.state().globalLockedUntil, `Reset session left a break of ${minutesLeft(world)}.`);
+    expectFreshCount(world, tab, "After Reset session");
+  });
+
+  scenario("A break that the popup sees expire first still restarts the count", () => {
+    const world = createWorld();
+    const tab = world.openTab("https://www.reddit.com/");
+    tab.see(["a", "b", "c"]);
+    world.advance(1000);
+    tab.freeze();
+    world.advance(31 * MINUTE);
+    const popup = world.openPopup();
+    world.advance(1000);
+    popup.close();
+    tab.thaw();
+    world.advance(1000);
+    assert(!tab.blocked() && !world.state().globalLockedUntil, `The tab started a new break of ${minutesLeft(world)} when it woke after the break ended.`);
+    expectFreshCount(world, tab, "After the break ended");
+  });
+
+  scenario("A break that ends on another feed restarts the count of the feed that hit the limit", () => {
+    const world = createWorld();
+    const tab = world.openTab("https://www.reddit.com/r/x/");
+    tab.see(["a", "b", "c"]);
+    world.advance(1000);
+    world.advance(5 * MINUTE);
+    tab.navigate("https://www.reddit.com/");
+    world.advance(1000);
+    world.advance(25 * MINUTE + 30000);
+    assert(!tab.blocked(), "The break UI stayed up after the break ended.");
+    tab.navigate("https://www.reddit.com/r/x/");
+    world.advance(1000);
+    assert(!tab.blocked() && !world.state().globalLockedUntil, `Returning to r/x started a new break of ${minutesLeft(world)}.`);
+    expectFreshCount(world, tab, "Back on r/x");
+  });
+
+  for (const url of [
+    "https://www.reddit.com/new/",
+    "https://www.reddit.com/top/?t=day",
+    "https://www.reddit.com/r/pics/best/",
+    "https://www.reddit.com/r/pics+aww/",
+    "https://www.reddit.com/user/someone/m/myfeed/",
+    "https://old.reddit.com/rising/",
+    "https://old.reddit.com/r/pics+aww/new/",
+    "https://old.reddit.com/user/someone/m/myfeed/"
+  ]) {
+    scenario(`Posts on ${url} count toward the limit`, () => {
+      const world = createWorld();
+      const tab = world.openTab(url);
+      tab.see(["a", "b", "c"]);
+      world.advance(1000);
+      assert(tab.blocked(), "Seeing 3 posts with limit 3 did not start a break.");
+    });
+  }
+
+  scenario("Posts mode does not write storage while the reader is idle", () => {
+    const world = createWorld({ limitMode: "posts" });
+    world.openTab("https://www.reddit.com/");
+    world.advance(5000);
+    const before = world.localWrites;
+    world.advance(MINUTE);
+    const writesPerMinute = world.localWrites - before;
+    assert(writesPerMinute === 0, `${writesPerMinute} storage.local writes in one idle minute.`);
+  });
+
+  scenario("Time mode still starts a break after the time limit", () => {
+    const world = createWorld({ limitMode: "time", timeLimitMinutes: 1 });
+    const tab = world.openTab("https://www.reddit.com/");
+    world.advance(65000);
+    assert(tab.blocked(), "One minute of active time with a 1 minute limit did not start a break.");
+  });
+
+  scenario("Two tabs on the same feed share one count", () => {
+    const world = createWorld();
+    const first = world.openTab("https://www.reddit.com/");
+    const second = world.openTab("https://www.reddit.com/");
+    first.see(["a1", "a2"]);
+    world.advance(1000);
+    const stored = world.state().routes?.home?.seenPostIds || [];
+    assert(stored.length === 2, `Storage kept ${stored.length} of the 2 posts the first tab saw.`);
+    second.see(["b1"]);
+    world.advance(1000);
+    assert(world.state().globalLockedUntil, "3 distinct posts across two tabs with limit 3 did not start a break.");
+    assert(first.blocked() && second.blocked(), `Break UI first=${first.blocked()} second=${second.blocked()}; both tabs should block.`);
+  });
+
+  scenario("Saving drops route sessions past the reset window", () => {
+    const longAgo = Date.UTC(2026, 0, 1, 9);
+    const staleSession = { seenPostIds: ["link_old"], viewedPostCount: 1, sessionStartedAt: longAgo, lastActivityAt: longAgo };
+    const world = createWorld({}, { routes: { "subreddit:stale": staleSession } });
+    const tab = world.openTab("https://www.reddit.com/");
+    tab.see(["a"]);
+    world.advance(1000);
+    const routes = Object.keys(world.state().routes || {});
+    assert(!routes.includes("subreddit:stale"), `Stored routes after saving: ${routes.join(", ")}.`);
+  });
+
+  assert(failures.length === 0, `Session lifecycle checks failed (${failures.length} of ${failures.length + passed.length}):\n  ${failures.join("\n  ")}`);
+  return passed;
 }
 
 function resolveBrowserPath() {
@@ -433,26 +866,45 @@ async function createTarget(url) {
 
 async function waitForExtensionWorker() {
   const started = Date.now();
+  let workerUrls = [];
 
   while (Date.now() - started < CHROMIUM_START_TIMEOUT_MS) {
     const targets = await waitForJson(`http://127.0.0.1:${REMOTE_DEBUGGING_PORT}/json/list`);
-    const worker = targets.find((target) =>
+    const workers = targets.filter((target) =>
       target.type === "service_worker" &&
-      target.url.startsWith("chrome-extension://") &&
-      target.url.endsWith("/background.js")
+      target.url.startsWith("chrome-extension://")
     );
+    workerUrls = workers.map((worker) => worker.url);
 
-    if (worker) {
-      return worker;
+    for (const worker of workers) {
+      if (await getWorkerExtensionName(worker) === "Reddit Scroll Limiter") {
+        return worker;
+      }
     }
 
     await sleep(250);
   }
 
   throw new Error(
-    "The extension service worker did not load. Branded Google Chrome may ignore --load-extension; " +
-    "use Edge, Chromium, Chrome for Testing, or set RSL_BROWSER_PATH."
+    `The Reddit Scroll Limiter service worker did not load (extension workers found: ${workerUrls.join(", ") || "none"}). ` +
+    "Branded Chrome and recent Playwright Chromium builds ignore --load-extension; set RSL_BROWSER_PATH to a Chromium build that honors it."
   );
+}
+
+async function getWorkerExtensionName(worker) {
+  let session = null;
+
+  try {
+    session = await connect(worker.webSocketDebuggerUrl);
+    return await Promise.race([
+      session.evaluate("chrome.runtime.getManifest().name"),
+      sleep(2000).then(() => "")
+    ]);
+  } catch {
+    return "";
+  } finally {
+    session?.close();
+  }
 }
 
 function connect(webSocketUrl) {

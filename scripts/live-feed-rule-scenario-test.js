@@ -461,23 +461,45 @@ async function newPage(url) {
 
 async function waitForExtensionWorker() {
   const started = Date.now();
+  let workerUrls = [];
 
   while (Date.now() - started < START_TIMEOUT_MS) {
     const targets = await waitForJson(`http://127.0.0.1:${REMOTE_DEBUGGING_PORT}/json/list`);
-    const worker = targets.find((target) =>
+    const workers = targets.filter((target) =>
       target.type === "service_worker" &&
-      target.url.startsWith("chrome-extension://") &&
-      target.url.endsWith("/background.js")
+      target.url.startsWith("chrome-extension://")
     );
+    workerUrls = workers.map((worker) => worker.url);
 
-    if (worker) {
-      return worker;
+    for (const worker of workers) {
+      if (await getWorkerExtensionName(worker) === "Reddit Scroll Limiter") {
+        return worker;
+      }
     }
 
     await sleep(250);
   }
 
-  throw new Error("The extension service worker did not load. Use Edge, Chromium, Chrome for Testing, or set RSL_BROWSER_PATH.");
+  throw new Error(
+    `The Reddit Scroll Limiter service worker did not load (extension workers found: ${workerUrls.join(", ") || "none"}). ` +
+    "Branded Chrome and recent Playwright Chromium builds ignore --load-extension; set RSL_BROWSER_PATH to a Chromium build that honors it."
+  );
+}
+
+async function getWorkerExtensionName(worker) {
+  let session = null;
+
+  try {
+    session = await connect(worker.webSocketDebuggerUrl);
+    return await Promise.race([
+      session.evaluate("chrome.runtime.getManifest().name"),
+      sleep(2000).then(() => "")
+    ]);
+  } catch {
+    return "";
+  } finally {
+    session?.close();
+  }
 }
 
 function connect(webSocketUrl) {
