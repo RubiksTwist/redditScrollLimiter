@@ -30,6 +30,8 @@
     ".thing.link"
   ].join(",");
   const OVERLAY_ID = "reddit-scroll-limiter-overlay";
+  // Every counted feed shares one session, so the limit covers all of Reddit, not each feed.
+  const SESSION_KEY = "reddit";
   const WARNING_ID = "reddit-scroll-limiter-warning";
   const ROUTE_POLL_MS = 500;
   const MUTATION_DEBOUNCE_MS = 150;
@@ -390,7 +392,7 @@
       if (areaName === "local" && changes[LOCAL_STATE_KEY]) {
         const previous = this.state;
         this.state = normalizeLocalState(changes[LOCAL_STATE_KEY].newValue);
-        this.syncCurrentRouteSession(previous.routes[this.currentRoute.key]);
+        this.syncCurrentRouteSession(previous.routes[SESSION_KEY]);
 
         if (previous.globalLockedUntil && !this.state.globalLockedUntil) {
           this.clearBlockingUi();
@@ -407,7 +409,7 @@
         return;
       }
 
-      const key = this.currentRoute.key;
+      const key = SESSION_KEY;
       const stored = this.state.routes[key];
       const storedStartedAt = Number(stored?.sessionStartedAt) || 0;
       const mineStartedAt = Number(mine.sessionStartedAt) || 0;
@@ -598,7 +600,7 @@
       const expired = this.isRouteSessionExpired(existing);
       const session = expired ? createRouteSession(Date.now()) : normalizeRouteSession(existing);
 
-      this.state.routes[this.currentRoute.key] = session;
+      this.state.routes[SESSION_KEY] = session;
       this.seenPostIds = new Set(session.seenPostIds);
       this.observedPosts = new WeakSet();
       this.blocked = false;
@@ -624,7 +626,7 @@
 
       const now = Date.now();
       const existing = normalizeRouteSession(this.getRouteSession());
-      this.state.routes[this.currentRoute.key] = {
+      this.state.routes[SESSION_KEY] = {
         ...existing,
         seenPostIds: Array.from(this.seenPostIds).slice(0, MAX_LIMIT),
         viewedPostCount: this.seenPostIds.size,
@@ -647,7 +649,7 @@
         return createRouteSession(Date.now());
       }
 
-      return this.state.routes[this.currentRoute.key] || createRouteSession(Date.now());
+      return this.state.routes[SESSION_KEY] || createRouteSession(Date.now());
     }
 
     isRouteSessionExpired(session) {
@@ -711,7 +713,7 @@
       this.stateSaveTimer = 0;
 
       for (const [key, session] of Object.entries(this.state.routes)) {
-        if (key !== this.currentRoute.key && this.isRouteSessionExpired(session)) {
+        if (key !== SESSION_KEY) {
           delete this.state.routes[key];
         }
       }
@@ -735,7 +737,7 @@
       }
 
       if (this.currentRoute.countable) {
-        this.state.routes[this.currentRoute.key] = createRouteSession(now);
+        this.state.routes[SESSION_KEY] = createRouteSession(now);
         this.restartRouteCount([]);
       }
     }
@@ -761,7 +763,7 @@
       if (session.snoozedUntil || session.postSnoozeAllowance) {
         session.snoozedUntil = null;
         session.postSnoozeAllowance = 0;
-        this.state.routes[this.currentRoute.key] = session;
+        this.state.routes[SESSION_KEY] = session;
         this.scheduleStateSave();
       }
     }
@@ -778,7 +780,7 @@
 
       if (session.snoozedUntil <= Date.now()) {
         session.snoozedUntil = null;
-        this.state.routes[this.currentRoute.key] = session;
+        this.state.routes[SESSION_KEY] = session;
         this.scheduleStateSave();
         return false;
       }
@@ -811,7 +813,7 @@
         session.snoozedUntil = Date.now() + (this.settings.snoozeMinutes * 60000);
       }
 
-      this.state.routes[this.currentRoute.key] = session;
+      this.state.routes[SESSION_KEY] = session;
       this.saveCurrentRouteSession();
       this.scheduleStateSave();
       this.clearBlockingUi();
@@ -844,7 +846,7 @@
       session.activeSeconds += deltaSeconds;
       session.lastActiveTickAt = now;
       session.lastActivityAt = now;
-      this.state.routes[this.currentRoute.key] = session;
+      this.state.routes[SESSION_KEY] = session;
       this.scheduleStateSave();
       this.enforceStateIfNeeded();
     }
@@ -864,7 +866,7 @@
 
       const session = normalizeRouteSession(this.getRouteSession());
       session.lastActiveTickAt = Date.now();
-      this.state.routes[this.currentRoute.key] = session;
+      this.state.routes[SESSION_KEY] = session;
       this.scheduleStateSave();
     }
 
@@ -875,7 +877,7 @@
 
       const session = normalizeRouteSession(this.getRouteSession());
       session.lastActiveTickAt = null;
-      this.state.routes[this.currentRoute.key] = session;
+      this.state.routes[SESSION_KEY] = session;
       this.scheduleStateSave();
     }
 
@@ -912,7 +914,7 @@
       }
 
       session.warningShown = true;
-      this.state.routes[this.currentRoute.key] = session;
+      this.state.routes[SESSION_KEY] = session;
       this.scheduleStateSave();
       this.showWarning(warningText);
     }

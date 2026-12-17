@@ -616,12 +616,40 @@ function testSessionLifecycle() {
     const second = world.openTab("https://www.reddit.com/");
     first.see(["a1", "a2"]);
     world.advance(1000);
-    const stored = world.state().routes?.home?.seenPostIds || [];
+    const stored = world.state().routes?.reddit?.seenPostIds || [];
     assert(stored.length === 2, `Storage kept ${stored.length} of the 2 posts the first tab saw.`);
     second.see(["b1"]);
     world.advance(1000);
     assert(world.state().globalLockedUntil, "3 distinct posts across two tabs with limit 3 did not start a break.");
     assert(first.blocked() && second.blocked(), `Break UI first=${first.blocked()} second=${second.blocked()}; both tabs should block.`);
+  });
+
+  scenario("Posts on different feeds share one limit", () => {
+    const world = createWorld();
+    const tab = world.openTab("https://www.reddit.com/");
+    tab.see(["a", "b"]);
+    world.advance(1000);
+    tab.navigate("https://www.reddit.com/r/x/");
+    world.advance(1000);
+    assert(!tab.blocked(), "2 posts with limit 3 started a break.");
+    tab.see(["c"]);
+    world.advance(1000);
+    assert(tab.blocked(), "2 posts on home and 1 on r/x with limit 3 did not start a break.");
+  });
+
+  scenario("A post seen on two feeds counts once", () => {
+    const world = createWorld();
+    const tab = world.openTab("https://www.reddit.com/");
+    tab.see(["a", "b"]);
+    world.advance(1000);
+    tab.navigate("https://www.reddit.com/r/popular/");
+    world.advance(1000);
+    tab.see(["a"]);
+    world.advance(1000);
+    assert(!tab.blocked(), "Seeing post a again on Popular counted it twice.");
+    tab.see(["c"]);
+    world.advance(1000);
+    assert(tab.blocked(), "3 distinct posts across home and Popular with limit 3 did not start a break.");
   });
 
   scenario("Saving drops route sessions past the reset window", () => {

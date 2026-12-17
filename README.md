@@ -6,7 +6,7 @@ A Manifest V3 Chrome extension that adds a finite-scroll guardrail to Reddit. Se
 
 ## Features
 
-- Adjustable viewed-post limit.
+- Adjustable viewed-post limit, shared across all of Reddit: home, Popular and every subreddit draw from one count, and a post counts once wherever it appears.
 - Optional time-based limit.
 - Configurable break length and session reset window.
 - Snooze controls for short extensions.
