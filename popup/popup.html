@@ -8,23 +8,23 @@
 </head>
 <body>
   <main class="popup-shell">
-    <header class="popup-header">
-      <img class="brand-mark" src="../images/icon-source.png" alt="" aria-hidden="true">
-      <div>
-        <h1>Reddit Scroll Limiter</h1>
-      </div>
+    <header class="popup-header" data-section data-section-head>
+      <img class="brand-mark" src="../images/icon-source.png" alt="">
+      <h1>Reddit Scroll Limiter</h1>
+      <input type="checkbox" class="switch" id="enabled" role="switch" aria-label="Limiter on" title="Limiter on" checked>
     </header>
 
-    <section class="status-panel" id="sessionStatusPanel" aria-labelledby="status-heading" hidden>
-      <h2 id="status-heading">Session status</h2>
+    <section class="status-panel" id="sessionStatusPanel" aria-label="Session status" hidden>
       <p id="breakStatus" hidden></p>
       <p id="snoozeStatus" hidden></p>
     </section>
 
-    <section class="setting-panel" aria-labelledby="break-heading">
-      <h2 id="break-heading">Break settings</h2>
+    <section class="panel" aria-labelledby="break-heading" data-section>
+      <div class="section-head" data-section-head>
+        <h2 id="break-heading">Break settings</h2>
+      </div>
 
-      <label class="field" id="limitModeField">
+      <label class="row" id="limitModeField">
         <span>Limit by</span>
         <select id="limitMode">
           <option value="posts">Posts</option>
@@ -32,21 +32,16 @@
         </select>
       </label>
 
-      <div class="field limit-field" id="postLimitPanel">
-        <div class="setting-row">
-          <label id="limit-heading" for="postLimit">Post limit</label>
-          <output id="valueDisplay" for="postLimit postLimitSlider">100</output>
-        </div>
-
-        <div class="limit-controls">
+      <div id="postLimitPanel">
+        <div class="row">
+          <label for="postLimit">Post limit</label>
+          <input type="range" id="postLimitSlider" min="1" max="500" value="100" aria-label="Post limit slider">
           <input type="number" id="postLimit" min="1" max="500" value="100" inputmode="numeric">
-          <input type="range" id="postLimitSlider" min="1" max="500" value="100">
         </div>
-
-        <p class="hint">The blocker appears after this many posts have been at least halfway visible.</p>
+        <p class="hint">Counts posts that were at least half on screen.</p>
       </div>
 
-      <label class="field" id="timeLimitField" hidden>
+      <label class="row" id="timeLimitField" hidden>
         <span>Time limit</span>
         <select id="timeLimitMinutes">
           <option value="1">1 minute</option>
@@ -65,7 +60,12 @@
         </select>
       </label>
 
-      <label class="field">
+      <label class="check" id="pauseTimerField" hidden>
+        <input type="checkbox" id="pauseTimerWhenTabHidden" checked>
+        <span>Pause timer when tab is hidden</span>
+      </label>
+
+      <label class="row">
         <span>Break length</span>
         <select id="lockoutMinutes">
           <option value="1">1 minute</option>
@@ -83,7 +83,7 @@
         </select>
       </label>
 
-      <label class="field">
+      <label class="row">
         <span>Reset session after</span>
         <select id="resetAfterMinutes">
           <option value="5">5 minutes</option>
@@ -99,102 +99,130 @@
           <option value="0">Never</option>
         </select>
       </label>
-
-      <label class="toggle secondary-toggle" id="pauseTimerField" hidden>
-        <input type="checkbox" id="pauseTimerWhenTabHidden" checked>
-        <span>Pause timer when tab is hidden</span>
-      </label>
-
-      <label class="toggle secondary-toggle">
-        <input type="checkbox" id="snoozeEnabled" checked>
-        <span>Allow snooze</span>
-      </label>
-
-      <div id="snoozeControls" class="snooze-controls">
-        <label class="field" id="snoozePostsField">
-          <span>Snooze amount</span>
-          <select id="snoozePostCount">
-            <option value="3">3 posts</option>
-            <option value="5" selected>5 posts</option>
-            <option value="10">10 posts</option>
-          </select>
-        </label>
-
-        <label class="field" id="snoozeMinutesField" hidden>
-          <span>Snooze amount</span>
-          <select id="snoozeMinutes">
-            <option value="1">1 minute</option>
-            <option value="2">2 minutes</option>
-            <option value="3">3 minutes</option>
-            <option value="5" selected>5 minutes</option>
-            <option value="10">10 minutes</option>
-            <option value="15">15 minutes</option>
-            <option value="20">20 minutes</option>
-            <option value="30">30 minutes</option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span>Snoozes per session</span>
-          <select id="snoozeLimitPerSession">
-            <option value="1">1</option>
-            <option value="2">2</option>
-            <option value="3">3</option>
-          </select>
-        </label>
-      </div>
     </section>
 
-    <section class="setting-panel" aria-labelledby="subreddit-heading">
-      <h2 id="subreddit-heading">Feed rules</h2>
+    <div class="groups">
+      <details class="group" id="snoozeGroup" data-section>
+        <summary data-section-head>
+          <span class="group-title">Snooze</span>
+          <span class="group-value" id="snoozeSummary"></span>
+        </summary>
+        <div class="group-body">
+          <label class="check">
+            <input type="checkbox" id="snoozeEnabled" checked>
+            <span>Allow snooze</span>
+          </label>
 
-      <label class="field">
-        <span>Apply limiter to</span>
-        <select id="subredditMode">
-          <option value="all">Limit all Reddit feeds</option>
-          <option value="only_listed">Only limit listed feeds</option>
-          <option value="exclude_listed">Do not limit listed feeds</option>
-        </select>
-      </label>
+          <div id="snoozeControls">
+            <label class="row" id="snoozePostsField">
+              <span>Snooze amount</span>
+              <select id="snoozePostCount">
+                <option value="3">3 posts</option>
+                <option value="5" selected>5 posts</option>
+                <option value="10">10 posts</option>
+              </select>
+            </label>
 
-      <label class="field">
-        <span>Listed feeds</span>
-        <input type="text" id="subredditList" placeholder="popular, all, askreddit, home, search">
-      </label>
+            <label class="row" id="snoozeMinutesField" hidden>
+              <span>Snooze amount</span>
+              <select id="snoozeMinutes">
+                <option value="1">1 minute</option>
+                <option value="2">2 minutes</option>
+                <option value="3">3 minutes</option>
+                <option value="5" selected>5 minutes</option>
+                <option value="10">10 minutes</option>
+                <option value="15">15 minutes</option>
+                <option value="20">20 minutes</option>
+                <option value="30">30 minutes</option>
+              </select>
+            </label>
 
-      <p class="hint">Use names like popular or askreddit. Do not include r/.</p>
-    </section>
+            <label class="row">
+              <span>Snoozes per session</span>
+              <select id="snoozeLimitPerSession">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </details>
 
-    <section class="setting-panel" aria-labelledby="warning-heading">
-      <h2 id="warning-heading">Warning</h2>
+      <details class="group" id="feedRulesGroup" data-section>
+        <summary data-section-head>
+          <span class="group-title">Feed rules</span>
+          <span class="group-value" id="feedRulesSummary"></span>
+        </summary>
+        <div class="group-body">
+          <label class="field">
+            <span>Apply limiter to</span>
+            <select id="subredditMode">
+              <option value="all">Limit all Reddit feeds</option>
+              <option value="only_listed">Only limit listed feeds</option>
+              <option value="exclude_listed">Do not limit listed feeds</option>
+            </select>
+          </label>
 
-      <label class="toggle">
-        <input type="checkbox" id="warningEnabled" checked>
-        <span>Warn before lockout</span>
-      </label>
+          <div class="field" id="listedFeedsField">
+            <label for="subredditList">Listed feeds</label>
+            <input type="text" id="subredditList" placeholder="popular, askreddit, home" aria-describedby="subredditListHint">
+            <p class="hint" id="subredditListHint"></p>
+          </div>
+        </div>
+      </details>
 
-      <label class="field warning-threshold">
-        <span>Warning threshold</span>
-        <select id="warningThresholdPercent">
-          <option value="70">70%</option>
-          <option value="80">80%</option>
-          <option value="90">90%</option>
-        </select>
-      </label>
-    </section>
+      <details class="group" id="warningGroup" data-section>
+        <summary data-section-head>
+          <span class="group-title">Warning</span>
+          <span class="group-value" id="warningSummary"></span>
+        </summary>
+        <div class="group-body">
+          <label class="check">
+            <input type="checkbox" id="warningEnabled" checked>
+            <span>Warn before the break</span>
+          </label>
 
-    <section class="setting-panel compact">
-      <label class="toggle">
-        <input type="checkbox" id="enabled" checked>
-        <span>Extension enabled</span>
-      </label>
-    </section>
+          <label class="row" id="warningThresholdField">
+            <span>Warn at</span>
+            <select id="warningThresholdPercent">
+              <option value="70">70% of limit</option>
+              <option value="80">80% of limit</option>
+              <option value="90">90% of limit</option>
+            </select>
+          </label>
+        </div>
+      </details>
 
-    <button id="applyBtn" type="button">Apply and refresh Reddit tabs</button>
-    <button id="resetBtn" type="button">Reset session</button>
+      <details class="group" id="breakLinkGroup" data-section>
+        <summary data-section-head>
+          <span class="group-title">Break link</span>
+          <span class="group-value" id="breakLinkSummary"></span>
+        </summary>
+        <div class="group-body">
+          <p class="hint">The break screen offers this page as a way out of Reddit.</p>
 
-    <p class="install-note">Refresh open Reddit tabs after installing or updating.</p>
-    <div id="status" class="status" role="status" aria-live="polite"></div>
+          <div class="field">
+            <label for="breakLinkUrl">Link</label>
+            <input type="url" id="breakLinkUrl" placeholder="https://example.com/todo" inputmode="url" autocomplete="url" spellcheck="false" aria-describedby="breakLinkError">
+            <p class="field-error" id="breakLinkError" hidden></p>
+          </div>
+
+          <div class="field">
+            <label for="breakLinkLabel">Name</label>
+            <input type="text" id="breakLinkLabel" maxlength="40" placeholder="My to-do list">
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <footer class="popup-footer">
+      <button id="resetBtn" type="button">Reset session</button>
+      <p class="install-note">Refresh open Reddit tabs after installing or updating.</p>
+    </footer>
+
+    <span class="saved-badge" id="savedBadge" aria-hidden="true">Saved</span>
+    <div id="status" class="visually-hidden" role="status" aria-live="polite"></div>
   </main>
 
   <script src="popup.js"></script>

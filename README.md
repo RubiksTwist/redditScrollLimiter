@@ -12,9 +12,9 @@ A Manifest V3 Chrome extension that adds a finite-scroll guardrail to Reddit. Se
 - Snooze controls for short extensions.
 - Warning banner before the limit is reached.
 - Subreddit allowlist/blocklist rules.
-- Temporary disable controls for one hour, the current session, or the current feed.
-- Modern Reddit in-feed break card with overlay fallback.
-- Old Reddit overlay support.
+- An optional break link, such as a to-do list or a book, offered on the break screen as a way out of Reddit.
+- A break screen with a live countdown that follows Reddit's light or dark theme, on modern and old Reddit.
+- Settings save as you change them. The only permission is `storage`.
 
 ## Privacy
 

@@ -40,7 +40,10 @@ async function main() {
   validateNoReleaseResidue();
   validateIcons();
   await validateDefaultInstallState();
-  runPackagedLiveTest();
+  runPackagedTest("ui-smoke-test.js");
+  if (process.env.RSL_RELEASE_LIVE === "1") {
+    runPackagedTest("live-reddit-test.js");
+  }
 
   console.log(JSON.stringify({
     ok: true,
@@ -52,7 +55,8 @@ async function main() {
       "packaged JavaScript has no debug/test residue",
       "icons exist and match manifest dimensions",
       "default install state is restored when storage is empty",
-      "packaged dist passes live Reddit validation"
+      "packaged dist passes the UI smoke test",
+      process.env.RSL_RELEASE_LIVE === "1" ? "packaged dist passes live Reddit validation" : "live Reddit validation skipped (set RSL_RELEASE_LIVE=1)"
     ],
     notes: [
       "Placeholder icons are still development assets; replace them before store submission unless explicitly approved."
@@ -90,7 +94,7 @@ function validateManifestPolicy() {
   const manifest = readJson(path.join(DIST_ROOT, "manifest.json"));
 
   assert(manifest.manifest_version === 3, "Manifest must use MV3.");
-  assert(JSON.stringify(manifest.permissions || []) === JSON.stringify(["storage", "tabs"]), "Manifest permissions must be exactly ['storage', 'tabs'].");
+  assert(JSON.stringify(manifest.permissions || []) === JSON.stringify(["storage"]), "Manifest permissions must be exactly ['storage'].");
   assert(!manifest.host_permissions, "Manifest should not use host_permissions for this MVP.");
   assert(manifest.background?.service_worker === "background.js", "Manifest must reference background.js service worker.");
 
@@ -190,7 +194,6 @@ async function validateDefaultInstallState() {
     const defaults = await page.evaluate(`(() => ({
       postLimit: document.getElementById("postLimit")?.value,
       slider: document.getElementById("postLimitSlider")?.value,
-      display: document.getElementById("valueDisplay")?.textContent,
       enabled: document.getElementById("enabled")?.checked,
       lockoutMinutes: document.getElementById("lockoutMinutes")?.value,
       resetAfterMinutes: document.getElementById("resetAfterMinutes")?.value,
@@ -208,7 +211,6 @@ async function validateDefaultInstallState() {
 
     assert(defaults.postLimit === "100", `Default postLimit should be 100, got ${defaults.postLimit}.`);
     assert(defaults.slider === "100", `Default slider should be 100, got ${defaults.slider}.`);
-    assert(defaults.display === "100", `Default display should be 100, got ${defaults.display}.`);
     assert(defaults.enabled === true, "Default enabled state should be true.");
     assert(defaults.lockoutMinutes === "30", `Default lockoutMinutes should be 30, got ${defaults.lockoutMinutes}.`);
     assert(defaults.resetAfterMinutes === "30", `Default resetAfterMinutes should be 30, got ${defaults.resetAfterMinutes}.`);
@@ -230,7 +232,9 @@ async function validateDefaultInstallState() {
   }
 }
 
-function runPackagedLiveTest() {
+// The UI smoke test serves a synthetic feed at a reddit.com URL, so it checks the packaged
+// build without depending on live Reddit. Set RSL_RELEASE_LIVE=1 to also run the live test.
+function runPackagedTest(script) {
   const env = {
     ...process.env,
     RSL_EXTENSION_ROOT: DIST_ROOT,
@@ -238,7 +242,7 @@ function runPackagedLiveTest() {
   };
   delete env.RSL_DEBUG_PORT;
 
-  const result = spawnSync(process.execPath, [path.join(PROJECT_ROOT, "scripts", "live-reddit-test.js")], {
+  const result = spawnSync(process.execPath, [path.join(PROJECT_ROOT, "scripts", script)], {
     cwd: PROJECT_ROOT,
     env,
     encoding: "utf8",
@@ -252,7 +256,7 @@ function runPackagedLiveTest() {
     process.stderr.write(result.stderr);
   }
 
-  assert(result.status === 0, `Packaged live Reddit validation failed with exit code ${result.status}.`);
+  assert(result.status === 0, `Packaged ${script} failed with exit code ${result.status}.`);
 }
 
 function resolveBrowserPath() {
@@ -292,14 +296,22 @@ async function waitForExtensionWorker() {
 
   while (Date.now() - started < START_TIMEOUT_MS) {
     const targets = await waitForJson(`http://127.0.0.1:${REMOTE_DEBUGGING_PORT}/json/list`);
-    const worker = targets.find((target) =>
+    const candidates = targets.filter((target) =>
       target.type === "service_worker" &&
       target.url.startsWith("chrome-extension://") &&
       target.url.endsWith("/background.js")
     );
 
-    if (worker) {
-      return worker;
+    // Built-in component extensions also run workers ending in /background.js.
+    for (const candidate of candidates) {
+      const worker = await connect(candidate.webSocketDebuggerUrl);
+      try {
+        if (await worker.evaluate("chrome.runtime.getManifest().name") === "Reddit Scroll Limiter") {
+          return candidate;
+        }
+      } catch {} finally {
+        worker.close();
+      }
     }
 
     await sleep(250);
