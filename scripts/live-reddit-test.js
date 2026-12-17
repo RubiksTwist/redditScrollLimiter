@@ -18,6 +18,7 @@ const MODERN_LIMIT = Number(process.env.RSL_LIVE_POST_LIMIT || 5);
 const OLD_LIMIT = Number(process.env.RSL_LIVE_OLD_POST_LIMIT || 3);
 const MIN_VISIBILITY_RATIO = 0.5;
 const LIVE_TIMEOUT_MS = 45000;
+const RETURN_BUTTON = "Return to viewed posts";
 
 main().catch((error) => {
   console.error(error.stack || error.message || String(error));
@@ -144,7 +145,6 @@ async function configureStorageAndTestPopup(extensionId, postLimit) {
     clientWidth: document.documentElement.clientWidth,
     limit: document.getElementById("postLimit")?.value,
     slider: document.getElementById("postLimitSlider")?.value,
-    display: document.getElementById("valueDisplay")?.textContent,
     enabled: document.getElementById("enabled")?.checked,
     limitMode: document.getElementById("limitMode")?.value,
     timeLimitMinutes: document.getElementById("timeLimitMinutes")?.value,
@@ -160,7 +160,6 @@ async function configureStorageAndTestPopup(extensionId, postLimit) {
   assert(result.scrollWidth <= result.width, "Live popup has horizontal overflow.");
   assert(result.limit === String(postLimit), `Expected popup limit ${postLimit}, got ${result.limit}.`);
   assert(result.slider === String(postLimit), `Expected popup slider ${postLimit}, got ${result.slider}.`);
-  assert(result.display === String(postLimit), `Expected popup display ${postLimit}, got ${result.display}.`);
   assert(result.enabled === true, "Expected live popup enabled toggle to be true.");
   assert(result.limitMode === "posts", `Expected live popup limit mode posts, got ${result.limitMode}.`);
   assert(result.timeLimitMinutes === "30", `Expected live popup time limit 30, got ${result.timeLimitMinutes}.`);
@@ -313,7 +312,7 @@ async function runModernRedditLiveTest(url, postLimit) {
 
   const screenshot = path.join(ARTIFACTS_DIR, "live-reddit-blocker-ui.png");
   await captureScreenshot(page, screenshot);
-  await assertLiveBlockerInteraction(page);
+  await assertLiveBlockerInteraction(page, activation.limitY);
 
   page.close();
   return {
@@ -412,7 +411,12 @@ async function navigateAndWait(page, url) {
     statusLikeNetworkError: document.body?.innerText?.includes("This site can't be reached") || false
   }))()`);
 
-  if (!state.href.startsWith(url.replace(/\/$/, "")) && !state.href.includes(new URL(url).hostname)) {
+  const landed = new URL(state.href);
+  if (/^\/(account\/)?login/.test(landed.pathname)) {
+    return { ok: false, reason: `Reddit redirected the logged-out browser to its login page (${state.href})` };
+  }
+
+  if (landed.hostname !== new URL(url).hostname) {
     return { ok: false, reason: `Navigated away to ${state.href}` };
   }
 
@@ -462,22 +466,6 @@ async function scrollLiveFeedUntilBlocked(page, mode, postLimit) {
 
     const blocker = await getBlockerState(page);
     if (blocker.present) {
-      if (mode === "modern" && !blocker.cardPresent) {
-        return {
-          ok: false,
-          reason: `Modern Reddit used overlay fallback instead of feed card: ${blocker.text}`,
-          posts: Array.from(viewed.values())
-        };
-      }
-
-      if (mode === "old" && blocker.cardPresent) {
-        return {
-          ok: false,
-          reason: "Old Reddit unexpectedly rendered the in-feed card",
-          posts: Array.from(viewed.values())
-        };
-      }
-
       if (blocker.warningPresent) {
         return {
           ok: false,
@@ -486,10 +474,18 @@ async function scrollLiveFeedUntilBlocked(page, mode, postLimit) {
         };
       }
 
-      if (!blocker.text.includes(`You have scrolled through ${postLimit} posts`)) {
+      if (!blocker.text.includes(`You've scrolled through ${postLimit} posts`)) {
         return {
           ok: false,
-          reason: `Blocker text did not include expected count ${postLimit}: ${blocker.text}`,
+          reason: `Break dialog text did not name the post count ${postLimit}: ${JSON.stringify(blocker.text)}`,
+          posts: Array.from(viewed.values())
+        };
+      }
+
+      if (!blocker.buttons.includes(RETURN_BUTTON)) {
+        return {
+          ok: false,
+          reason: `Break dialog has no "${RETURN_BUTTON}" button: ${JSON.stringify(blocker.buttons)}`,
           posts: Array.from(viewed.values())
         };
       }
@@ -504,6 +500,7 @@ async function scrollLiveFeedUntilBlocked(page, mode, postLimit) {
 
       return {
         ok: true,
+        limitY: blocker.scrollY,
         posts: Array.from(viewed.values()).slice(0, postLimit)
       };
     }
@@ -525,84 +522,61 @@ async function scrollLiveFeedUntilBlocked(page, mode, postLimit) {
   };
 }
 
-async function assertLiveBlockerInteraction(page) {
-  const initial = await getBlockerState(page);
-  if (initial.cardPresent) {
+async function assertLiveBlockerInteraction(page, limitY) {
+  await wheel(page, 520, 3);
+  const locked = await getBlockerState(page);
+  assert(locked.present && locked.blocked, "Break dialog disappeared after scrolling down while blocked.");
+  assert(Math.abs(locked.scrollY - limitY) <= 2, `Scrolling was not locked: page moved from ${limitY} to ${locked.scrollY}.`);
+
+  const clicked = await page.evaluate(`(() => {
+    const root = document.getElementById("reddit-scroll-limiter-overlay")?.shadowRoot;
+    const button = Array.from(root?.querySelectorAll("button") || []).find((candidate) => candidate.textContent.trim() === ${JSON.stringify(RETURN_BUTTON)});
+    button?.click();
+    return Boolean(button);
+  })()`);
+  assert(clicked, `Could not find the "${RETURN_BUTTON}" button in the break dialog.`);
+
+  const returned = await waitForBlockerState(page, (state) => !state.present && !state.blocked && state.scrollY < limitY, 6000);
+  assert(!returned.present, `"${RETURN_BUTTON}" did not clear the break dialog.`);
+  assert(!returned.blocked, `"${RETURN_BUTTON}" did not clear the blocked state.`);
+  assert(returned.scrollY < limitY, `"${RETURN_BUTTON}" did not move back to viewed posts (scrollY ${returned.scrollY}, limit ${limitY}).`);
+
+  if (returned.scrollY > 0) {
+    await wheel(page, -400, 1);
+    const scrolledUp = await getBlockerState(page);
+    assert(scrolledUp.scrollY < returned.scrollY, `Could not scroll up through viewed posts (stayed at ${scrolledUp.scrollY}).`);
+    assert(!scrolledUp.present, "Break dialog came back while scrolling up through viewed posts.");
+  }
+
+  await wheel(page, 520, 6);
+  const relocked = await waitForBlockerState(page, (state) => state.present, 3000);
+  assert(relocked.present && relocked.blocked, "Break dialog did not come back when scrolling down toward the limit.");
+  assert(relocked.scrollY <= limitY, `Scrolled past the limit after returning: scrollY ${relocked.scrollY}, limit ${limitY}.`);
+  assert(relocked.text.includes("posts"), `Restored break dialog text is wrong: ${JSON.stringify(relocked.text)}`);
+}
+
+async function wheel(page, deltaY, times) {
+  for (let index = 0; index < times; index += 1) {
     await page.send("Input.dispatchMouseEvent", {
       type: "mouseWheel",
       x: 600,
       y: 500,
-      deltaY: 300,
+      deltaY,
       deltaX: 0
     });
-    await sleep(600);
-
-    const stillBlocked = await getBlockerState(page);
-    assert(stillBlocked.cardPresent || stillBlocked.overlayPresent, "Feed-card blocker disappeared instead of remaining visible or falling back.");
-    assert(stillBlocked.blocked, "Feed-card blocker did not preserve blocked state after downward scroll.");
-
-    await page.evaluate(`document.querySelector("#reddit-scroll-limiter-feed-card button")?.click()`);
-    const cleared = await waitForClearedBlocker(page, 6000);
-
-    assert(!cleared.cardPresent, "Live blocker return button did not clear feed card.");
-    assert(!cleared.overlayPresent, "Live blocker return button did not clear overlay.");
-    assert(!cleared.blocked, "Live blocker return button did not clear blocked state.");
-    return;
+    await sleep(500);
   }
 
-  await page.send("Input.dispatchKeyEvent", {
-    type: "keyDown",
-    key: "Escape",
-    code: "Escape",
-    windowsVirtualKeyCode: 27
-  });
   await sleep(300);
-
-  const hidden = await page.evaluate(`Boolean(document.getElementById("reddit-scroll-limiter-overlay")?.hidden)`);
-  assert(hidden, "Live blocker Escape interaction did not hide message.");
-
-  await page.send("Input.dispatchMouseEvent", {
-    type: "mouseWheel",
-    x: 600,
-    y: 500,
-    deltaY: 300,
-    deltaX: 0
-  });
-  await sleep(600);
-
-  const restored = await page.evaluate(`(() => {
-    const overlay = document.getElementById("reddit-scroll-limiter-overlay");
-    return Boolean(overlay) && !overlay.hidden;
-  })()`);
-  assert(restored, "Live blocker did not restore after downward scroll.");
-
-  await page.evaluate(`document.querySelector("#reddit-scroll-limiter-overlay button")?.click()`);
-  const cleared = await waitForClearedBlocker(page, 6000);
-
-  assert(!cleared.overlayPresent, "Live blocker return button did not clear overlay.");
-  assert(!cleared.cardPresent, "Live blocker return button did not clear feed card.");
-  assert(!cleared.blocked, "Live blocker return button did not clear blocked state.");
 }
 
-async function waitForClearedBlocker(page, timeoutMs) {
+async function waitForBlockerState(page, done, timeoutMs) {
   const started = Date.now();
-  let state = {
-    overlayPresent: true,
-    blocked: true
-  };
+  let state = await getBlockerState(page);
 
-  while (Date.now() - started < timeoutMs) {
-    state = await page.evaluate(`(() => ({
-      overlayPresent: Boolean(document.getElementById("reddit-scroll-limiter-overlay")),
-      cardPresent: Boolean(document.getElementById("reddit-scroll-limiter-feed-card")),
-      blocked: document.body.classList.contains("reddit-scroll-limiter-blocked")
-    }))()`);
-
-    if (!state.overlayPresent && !state.cardPresent && !state.blocked) {
-      return state;
-    }
-
+  while (!done(state) && Date.now() - started < timeoutMs) {
     await sleep(250);
+    state = await getBlockerState(page);
   }
 
   return state;
@@ -696,16 +670,15 @@ async function detectBlockingPage(page) {
 
 async function getBlockerState(page) {
   return page.evaluate(`(() => {
-    const overlay = document.getElementById("reddit-scroll-limiter-overlay");
-    const card = document.getElementById("reddit-scroll-limiter-feed-card");
-    const warning = document.getElementById("reddit-scroll-limiter-warning");
+    const root = document.getElementById("reddit-scroll-limiter-overlay")?.shadowRoot;
+    const dialog = root?.querySelector("[role='dialog']");
     return {
-      present: Boolean(overlay) || Boolean(card),
-      overlayPresent: Boolean(overlay),
-      cardPresent: Boolean(card),
-      warningPresent: Boolean(warning),
-      text: card ? card.innerText : (overlay ? overlay.innerText : ""),
-      blocked: document.body.classList.contains("reddit-scroll-limiter-blocked")
+      present: Boolean(dialog),
+      warningPresent: Boolean(document.getElementById("reddit-scroll-limiter-warning")),
+      text: dialog ? dialog.innerText : "",
+      buttons: Array.from(dialog?.querySelectorAll("button") || [], (button) => button.textContent.trim()),
+      blocked: document.body.classList.contains("reddit-scroll-limiter-blocked"),
+      scrollY: Math.round(window.scrollY)
     };
   })()`);
 }
