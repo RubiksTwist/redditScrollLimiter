@@ -655,6 +655,13 @@
     persistStateNow() {
       clearTimeout(this.stateSaveTimer);
       this.stateSaveTimer = 0;
+
+      for (const [key, session] of Object.entries(this.state.routes)) {
+        if (key !== this.currentRoute.key && this.isRouteSessionExpired(session)) {
+          delete this.state.routes[key];
+        }
+      }
+
       chrome.storage.local.set({ [LOCAL_STATE_KEY]: this.state });
     }
 
@@ -759,6 +766,7 @@
 
     shouldTrackActiveTime() {
       return (
+        this.settings.limitMode === "time" &&
         this.enabled &&
         this.currentRoute.countable &&
         this.isCurrentRouteLimited() &&
