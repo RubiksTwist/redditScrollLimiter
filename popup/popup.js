@@ -322,13 +322,14 @@ function saveSubredditRules(source) {
     allModeListKey = previousMode === "only_listed" ? "subredditAllowlist" : "subredditBlocklist";
   }
 
-  // The field's list goes to the list this mode reads; the other stored list is left alone.
+  // Changing the mode saves only the mode, and the field then shows that mode's own list.
+  // Editing the field saves it to the list the current mode reads. Neither touches the other list.
   const listKey = {
     only_listed: "subredditAllowlist",
     exclude_listed: "subredditBlocklist",
-    all: getAllModeListKey(currentSettings)
+    all: getAllModeListKey({ ...currentSettings, subredditMode: mode })
   }[mode];
-  const updates = { subredditMode: mode, [listKey]: list };
+  const updates = source === subredditModeSelect ? { subredditMode: mode } : { [listKey]: list };
 
   currentSettings = normalizeSettings({ ...currentSettings, ...updates });
   chrome.storage.sync.set(updates, () => {

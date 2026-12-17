@@ -321,7 +321,7 @@ async function testPopupUi(extensionId) {
     change("snoozePostCount", "10");
     change("snoozeMinutes", "10");
     change("pauseTimerWhenTabHidden", false);
-    document.getElementById("subredditMode").value = "only_listed";
+    change("subredditMode", "only_listed");
     change("subredditList", "r/popular, Popular, AskReddit, home");
     change("warningEnabled", false);
     change("warningThresholdPercent", "90");
@@ -361,33 +361,54 @@ async function testPopupUi(extensionId) {
   assert(timeVisibility.feedRulesSummary === "Only listed (3)", `Feed rules summary did not follow the change: ${timeVisibility.feedRulesSummary}.`);
   assert(timeVisibility.warningSummary === "Off", `Warning summary did not follow the change: ${timeVisibility.warningSummary}.`);
 
+  // Each mode keeps its own list: switching modes must never copy one list into the other.
   const listAcrossModes = [];
-  for (const mode of ["all", "exclude_listed", "all", "only_listed"]) {
+  const steps = [
+    { mode: "all", shows: "popular, askreddit, home" },
+    { mode: "exclude_listed", shows: "", type: "news" },
+    { mode: "all", shows: "news" },
+    { mode: "only_listed", shows: "popular, askreddit, home" },
+    { mode: "exclude_listed", shows: "news" }
+  ];
+  for (const step of steps) {
     await page.evaluate(`(() => {
       const select = document.getElementById("subredditMode");
-      select.value = ${JSON.stringify(mode)};
+      select.value = ${JSON.stringify(step.mode)};
       select.dispatchEvent(new Event("change", { bubbles: true }));
     })()`);
     await sleep(400);
+    const shown = await page.evaluate(`document.getElementById("subredditList").value`);
+    if (step.type) {
+      await page.evaluate(`(() => {
+        const input = document.getElementById("subredditList");
+        input.value = ${JSON.stringify(step.type)};
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await sleep(400);
+    }
     listAcrossModes.push(await page.evaluate(`new Promise((resolve) => {
       chrome.storage.sync.get(["subredditAllowlist", "subredditBlocklist"], (stored) => resolve({
-        mode: ${JSON.stringify(mode)},
+        mode: ${JSON.stringify(step.mode)},
+        expected: ${JSON.stringify(step.shows)},
+        shown: ${JSON.stringify(shown)},
         hidden: document.getElementById("listedFeedsField").hidden,
-        value: document.getElementById("subredditList").value,
         hint: document.getElementById("subredditListHint").textContent,
         summary: document.getElementById("feedRulesSummary").textContent,
-        allowlist: stored.subredditAllowlist
+        allowlist: stored.subredditAllowlist,
+        blocklist: stored.subredditBlocklist || []
       }));
     })`));
   }
-  for (const step of listAcrossModes) {
+  for (const [index, step] of listAcrossModes.entries()) {
     assert(!step.hidden, `Listed feeds should stay visible in ${step.mode} mode.`);
-    assert(step.value === "popular, askreddit, home", `Listed feeds lost their value in ${step.mode} mode: ${JSON.stringify(step)}.`);
-    assert(JSON.stringify(step.allowlist) === JSON.stringify(["popular", "askreddit", "home"]), `The stored allowlist changed in ${step.mode} mode: ${JSON.stringify(step.allowlist)}.`);
+    assert(step.shown === step.expected, `Listed feeds showed the wrong list in ${step.mode} mode: ${JSON.stringify(step)}.`);
+    assert(JSON.stringify(step.allowlist) === JSON.stringify(["popular", "askreddit", "home"]), `The stored allowlist changed in ${step.mode} mode: ${JSON.stringify(step)}.`);
+    const blocklist = index === 0 ? [] : ["news"];
+    assert(JSON.stringify(step.blocklist) === JSON.stringify(blocklist), `The stored blocklist changed in ${step.mode} mode: ${JSON.stringify(step)}.`);
   }
   assert(listAcrossModes[0].hint === "Used once you pick Only limit or Do not limit listed feeds.", `All-mode hint is wrong: ${listAcrossModes[0].hint}.`);
   assert(listAcrossModes[0].summary === "All feeds (3 listed)", `All-mode summary should show the mode and count: ${listAcrossModes[0].summary}.`);
-  assert(listAcrossModes[1].summary === "All except listed (3)", `Exclude-mode summary is wrong: ${listAcrossModes[1].summary}.`);
+  assert(listAcrossModes[1].summary === "All except listed (1)", `Exclude-mode summary is wrong: ${listAcrossModes[1].summary}.`);
 
   await page.evaluate(`(() => {
     const mode = document.getElementById("limitMode");
