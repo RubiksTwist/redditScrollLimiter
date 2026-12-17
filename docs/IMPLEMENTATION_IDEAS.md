@@ -2,7 +2,7 @@
 
 ## Summary
 
-These notes capture product ideas beyond the current MVP and track what has already shipped. The extension has now moved from a simple viewed-post blocker toward a more humane break system: clearer lockout wording, break countdowns, adjustable reset windows, optional snoozing, manual breaks, reliable popup status, feed-specific sessions, time-based limits, subreddit rules, warning banners, temporary disable controls, and a defensive modern Reddit in-feed limit card with overlay fallback.
+These notes capture product ideas beyond the current MVP and track what has already shipped. The extension has now moved from a simple viewed-post blocker toward a more humane break system: clearer lockout wording, break countdowns, adjustable reset windows, optional snoozing, manual breaks, reliable popup status, feed-specific sessions, time-based limits, subreddit rules, warning banners, and a break link that offers a way out of Reddit. Version 1.0.2 removed the temporary disable controls and the in-feed limit card, which no code path reached, so the break dialog is the one blocker UI.
 
 The extension should feel firm but not punitive. The user is choosing guardrails for future distracted moments, so the product should make those guardrails easy to understand, hard to accidentally bypass, and respectful when the user needs flexibility.
 
@@ -22,11 +22,12 @@ These have been implemented and validated with automated Chromium tests as appro
 | Snooze toggle and basic snooze | High | Medium | Medium | Popup controls snooze; overlay offers snooze when available. |
 | Feed-to-post-to-feed state restoration | High | Medium | Medium | Countable feed sessions persist in local storage and post-detail pages stay non-countable. |
 | Time-based scrolling lockout | High | Medium-High | Medium | `limitMode` supports `posts`, `time`, and `both`; active seconds persist per route. |
-| Temporary disable controls | Medium | Medium | Medium | Popup supports one-hour, until-next-session, and current-feed temporary disable. |
+| Temporary disable controls | Medium | Medium | Medium | Removed in 1.0.2. The popup no longer offered them. |
 | Warning before lockout | Medium | Medium | Low-Medium | Lightweight warning banner appears once per route session at the configured threshold. |
 | Simple subreddit allowlist/blocklist | High | Medium-High | Medium | Popup supports all, only listed, and exclude listed feed policies. |
 | Snooze refinement | Medium | Medium | Medium | Snooze hides unavailable actions/helper copy and restores blocking after expiry when still over limit. |
-| In-feed limit card V1 | High | High | High | Modern Reddit can show `#reddit-scroll-limiter-feed-card` after a real non-promoted post anchor; old Reddit, narrow layouts, weak anchors, and recovery failures still use the overlay. |
+| In-feed limit card V1 | High | High | High | Removed in 1.0.2. Nothing called it, so every break used the overlay. |
+| Break link | Medium | Low | Low | 1.0.2. The break dialog offers a user-set http(s) link as its primary action. |
 
 ### High Effort
 
@@ -570,7 +571,6 @@ Why it remains risky:
 - Needs stronger live testing across real Reddit pages.
 
 Follow-up:
-- Keep `IN_FEED_LIMIT_CARD_PLAN.md` as the robustness reference for edge cases and manual QA.
 - Add more live/manual stress coverage before considering hidden-below-limit behavior.
 - Do not describe promoted-anchor skipping as full ad exclusion; exact ad-count exclusion remains separate research.
 

@@ -38,16 +38,16 @@ Do not upload the project root to the Chrome Web Store. The project root include
 npm run test:release
 ```
 
-This rebuilds `dist/`, validates the packaged extension, then runs live Reddit validation against the packaged `dist/` extension. It checks:
+This rebuilds `dist/`, validates the packaged extension, then runs the UI smoke test against the packaged `dist/` extension. Set `RSL_RELEASE_LIVE=1` to also run live Reddit validation against `dist/`. It checks:
 
 - `dist/` excludes tests, artifacts, docs, and package metadata
 - packaged JS has no debug/test residue such as `__redditScrollLimiter`
-- manifest permissions are limited to `storage` and `tabs`
+- manifest permissions are limited to `storage`
 - no remote scripts, styles, analytics endpoints, or broad host permissions are present
 - icon files match the manifest dimensions
 - `PRIVACY.md` documents local-only `chrome.storage.sync` settings
 - fresh install defaults restore `postLimit = 100`, `enabled = true`, post-based mode, warning defaults, and time/subreddit/snooze settings
-- packaged `dist/` passes live Reddit validation, including the modern in-feed card path and old Reddit overlay fallback
+- packaged `dist/` passes the UI smoke test below
 
 The release test notes that the current icons are development placeholders. Replace them with polished icons before store submission unless you explicitly approve shipping the placeholders.
 
@@ -82,26 +82,28 @@ For exact consumer Chrome validation, load the extension manually:
 npm run test:ui
 ```
 
-This launches the same automation-friendly Chromium browser and checks visual/interaction basics:
+This launches the same automation-friendly Chromium browser. The blocker checks run on a synthetic feed that the test serves at `https://www.reddit.com/` through DevTools request interception, so the content script injects as it does on Reddit and the test does not depend on the live site. It checks:
 
-- popup controls render inside the fixed 320px body without horizontal overflow
-- popup reset keeps the number input, slider, and display synchronized
-- limit mode, time limit, pause-when-hidden, feed rules, warning controls, and temporary-disable buttons persist to extension storage
-- old Reddit fallback blocker overlay covers the viewport and focuses the primary action
-- Escape hides the blocker message
-- downward scrolling restores the blocker
-- Back to viewed posts clears the blocked state
+- the default popup fits Chrome's 320x600 popup with no scroll, with the on/off switch in the header
+- a saved change shows "Saved" in the heading of the section that changed
+- feed rules keep the listed feeds visible, with their value, in every mode
+- reset session needs a second click
+- the break link rejects anything but an http(s) URL with an inline error
+- limit mode, time limit, pause-when-hidden, feed rules, warning and snooze controls persist to extension storage
+- the break dialog renders in a shadow root that page CSS cannot restyle, follows a light or dark page, and states the end time once as a live countdown
+- dialog buttons answer hover, and Escape and the wheel cannot hide the dialog
+- Return to viewed posts clears the block, and Space typed in a page input does not bring it back
+- with a break link set, its button is the primary action and navigates the tab
 
-The test writes screenshots to:
-
-- `artifacts/popup-ui.png`
-- `artifacts/blocker-ui.png`
+The test writes screenshots of the popup (default, after a save, each disclosure open, and the break link error) and the dialog (`artifacts/dialog-light.png`, `artifacts/dialog-dark.png`) to `artifacts/`.
 
 ## Live Reddit UI and Functionality Test
 
 ```powershell
 npm run test:live
 ```
+
+Known gap in 1.0.2: this script still expects the in-feed card, which 1.0.2 removed, and reads the dialog's text and buttons from the page DOM, but they now live in the overlay's shadow root (`document.getElementById("reddit-scroll-limiter-overlay").shadowRoot`). It fails until it is updated. It also failed on 1.0.1, because nothing ever showed the card.
 
 This is an on-demand live-site test. It uses public Reddit pages anonymously and does not inject fake posts, replace Reddit's DOM, use credentials, or rely on saved cookies. It configures the extension with a low post limit through the real popup/extension storage, then validates the limiter against actual rendered Reddit posts.
 
