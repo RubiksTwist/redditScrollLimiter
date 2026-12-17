@@ -3,10 +3,40 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const EXTENSION_ROOT = path.resolve(__dirname, "..");
-const ARTIFACTS_DIR = path.join(EXTENSION_ROOT, "artifacts");
+const PROJECT_ROOT = path.resolve(__dirname, "..");
+const EXTENSION_ROOT = path.resolve(process.env.RSL_EXTENSION_ROOT || PROJECT_ROOT);
+const ARTIFACTS_DIR = path.resolve(process.env.RSL_ARTIFACTS_DIR || path.join(PROJECT_ROOT, "artifacts"));
 const REMOTE_DEBUGGING_PORT = Number(process.env.RSL_DEBUG_PORT || randomPort());
 const START_TIMEOUT_MS = 15000;
+const EXTENSION_NAME = "Reddit Scroll Limiter";
+const POPUP_WIDTH = 320;
+const POPUP_MAX_HEIGHT = 600;
+// The blocker runs against a synthetic feed served at a real Reddit URL, so the
+// manifest's content script injects as it would on reddit.com. Live Reddit now
+// redirects logged-out automation to /login, where the limiter never starts.
+const FIXTURE_ORIGIN = "https://www.reddit.com";
+const BREAK_LINK_URL = "https://example.com/todo";
+const DEFAULT_TEST_SETTINGS = {
+  postLimit: 100,
+  enabled: true,
+  resetAfterMinutes: 30,
+  lockoutMinutes: 30,
+  snoozeEnabled: true,
+  snoozeMinutes: 5,
+  snoozePostCount: 5,
+  snoozeLimitPerSession: 1,
+  showCountdown: true,
+  limitMode: "posts",
+  timeLimitMinutes: 30,
+  pauseTimerWhenTabHidden: true,
+  subredditMode: "all",
+  subredditAllowlist: [],
+  subredditBlocklist: [],
+  warningEnabled: true,
+  warningThresholdPercent: 80,
+  breakLinkUrl: "",
+  breakLinkLabel: ""
+};
 
 main().catch((error) => {
   console.error(error.stack || error.message || String(error));
@@ -25,26 +55,32 @@ async function main() {
     const worker = await waitForExtensionWorker();
     const extensionId = extractExtensionId(worker.url);
 
-    await setExtensionStorage(extensionId, 100);
+    await setExtensionStorage(extensionId);
     const popup = await testPopupUi(extensionId);
-    await setExtensionStorage(extensionId, 100);
-    const blocker = await testBlockerUi();
+    await setExtensionStorage(extensionId);
+    const light = await testLightBlocker();
+    await setExtensionStorage(extensionId, { breakLinkUrl: BREAK_LINK_URL });
+    const dark = await testDarkBlockerWithBreakLink();
 
     console.log(JSON.stringify({
       ok: true,
       browserPath,
       extensionId,
-      screenshots: {
-        popup: popup.screenshot,
-        blocker: blocker.screenshot
-      },
+      screenshots: [...popup.screenshots, light.screenshot, dark.screenshot],
       checks: [
-        "popup controls render and fit within 320px body",
-        "popup reset interaction keeps inputs synchronized",
-        "blocker overlay covers viewport and focuses primary action",
-        "blocker clears the warning toast",
-        "escape and scroll cannot hide blocker",
-        "back-to-viewed-posts button clears blocked state"
+        "popup fits 320x600 with no scroll in the default state",
+        "save confirmation appears in the heading of the changed section, inside the viewport",
+        "listed feeds stay visible and keep their value in every mode",
+        "reset session needs a second click",
+        "break link rejects non-http(s) input inline and saves a valid URL",
+        "dialog mounts in a shadow root that page CSS cannot restyle",
+        "dialog states the end time once, as a live countdown",
+        "dialog buttons answer hover",
+        "escape and wheel cannot hide the dialog",
+        "return button clears the dialog and scrolls back up",
+        "space typed in a page input does not re-block; space on the page does",
+        "dialog matches a dark page",
+        "break link button is primary and navigates the tab"
       ]
     }, null, 2));
   } finally {
@@ -60,90 +96,70 @@ async function testPopupUi(extensionId) {
   const page = await newPage(`chrome-extension://${extensionId}/popup/popup.html`);
   await page.send("Page.enable");
   await page.send("Runtime.enable");
-  await page.send("Emulation.setDeviceMetricsOverride", {
-    width: 320,
-    height: 520,
-    deviceScaleFactor: 1,
-    mobile: false
-  });
-
-  try {
-    await page.waitFor("Page.loadEventFired", 10000);
-  } catch {
-    await sleep(1000);
-  }
-
+  await setViewport(page, POPUP_WIDTH, POPUP_MAX_HEIGHT);
+  await waitForLoad(page);
   await sleep(500);
 
   const initial = await page.evaluate(`(() => {
-    const ids = [
-      "postLimit",
-      "postLimitSlider",
-      "enabled",
-      "resetBtn",
-      "applyBtn",
-      "status",
-      "lockoutMinutes",
-      "resetAfterMinutes",
-      "limitMode",
-      "timeLimitMinutes",
-      "pauseTimerWhenTabHidden",
-      "subredditMode",
-      "subredditList",
-      "warningEnabled",
-      "warningThresholdPercent",
-      "snoozeEnabled",
-      "snoozePostCount",
-      "snoozeMinutes",
-      "snoozeLimitPerSession",
-      "sessionStatusPanel"
-    ];
-    const elements = Object.fromEntries(ids.map((id) => [id, Boolean(document.getElementById(id))]));
+    const value = (id) => document.getElementById(id)?.value;
+    const checked = (id) => document.getElementById(id)?.checked;
+    const visible = (id) => {
+      const element = document.getElementById(id);
+      return Boolean(element) && element.getClientRects().length > 0;
+    };
+    const bottom = (id) => Math.round(document.getElementById(id).getBoundingClientRect().bottom);
     return {
       title: document.querySelector("h1")?.textContent || "",
       width: Math.round(document.body.getBoundingClientRect().width),
       scrollWidth: document.documentElement.scrollWidth,
-      clientWidth: document.documentElement.clientWidth,
-      controlsPresent: Object.values(elements).every(Boolean),
-      limit: document.getElementById("postLimit")?.value,
-      slider: document.getElementById("postLimitSlider")?.value,
-      enabled: document.getElementById("enabled")?.checked,
-      lockoutMinutes: document.getElementById("lockoutMinutes")?.value,
-      resetAfterMinutes: document.getElementById("resetAfterMinutes")?.value,
-      limitMode: document.getElementById("limitMode")?.value,
-      timeLimitMinutes: document.getElementById("timeLimitMinutes")?.value,
-      pauseTimerWhenTabHidden: document.getElementById("pauseTimerWhenTabHidden")?.checked,
-      subredditMode: document.getElementById("subredditMode")?.value,
-      subredditList: document.getElementById("subredditList")?.value,
-      warningEnabled: document.getElementById("warningEnabled")?.checked,
-      warningThresholdPercent: document.getElementById("warningThresholdPercent")?.value,
-      snoozeEnabled: document.getElementById("snoozeEnabled")?.checked,
-      snoozePostCount: document.getElementById("snoozePostCount")?.value,
-      snoozeMinutes: document.getElementById("snoozeMinutes")?.value,
-      snoozeLimitPerSession: document.getElementById("snoozeLimitPerSession")?.value,
+      scrollHeight: document.documentElement.scrollHeight,
+      switchInHeader: Boolean(document.querySelector("header #enabled")),
+      bottoms: { enabled: bottom("enabled"), resetBtn: bottom("resetBtn"), lockoutMinutes: bottom("lockoutMinutes") },
+      applyButtonPresent: Boolean(document.getElementById("applyBtn")),
+      primaryButtons: document.querySelectorAll(".primary-button").length,
+      openGroups: document.querySelectorAll("details[open]").length,
+      limit: value("postLimit"),
+      slider: value("postLimitSlider"),
+      enabled: checked("enabled"),
+      lockoutMinutes: value("lockoutMinutes"),
+      resetAfterMinutes: value("resetAfterMinutes"),
+      limitMode: value("limitMode"),
+      timeLimitMinutes: value("timeLimitMinutes"),
+      pauseTimerWhenTabHidden: checked("pauseTimerWhenTabHidden"),
+      subredditMode: value("subredditMode"),
+      subredditList: value("subredditList"),
+      warningEnabled: checked("warningEnabled"),
+      warningThresholdPercent: value("warningThresholdPercent"),
+      snoozeEnabled: checked("snoozeEnabled"),
+      snoozePostCount: value("snoozePostCount"),
+      snoozeMinutes: value("snoozeMinutes"),
+      snoozeLimitPerSession: value("snoozeLimitPerSession"),
+      breakLinkUrl: value("breakLinkUrl"),
       resetText: document.getElementById("resetBtn")?.textContent || "",
-      applyText: document.getElementById("applyBtn")?.textContent || "",
-      manualButtonsPresent: [
-        "startBreakBtn",
-        "disableHourBtn",
-        "disableSessionBtn",
-        "disableFeedBtn"
-      ].some((id) => Boolean(document.getElementById(id))),
-      postLimitPanelHidden: document.getElementById("postLimitPanel")?.hidden,
-      timeLimitFieldHidden: document.getElementById("timeLimitField")?.hidden,
-      pauseTimerFieldHidden: document.getElementById("pauseTimerField")?.hidden,
-      snoozePostsFieldHidden: document.getElementById("snoozePostsField")?.hidden,
-      snoozeMinutesFieldHidden: document.getElementById("snoozeMinutesField")?.hidden,
-      sessionStatusPanelHidden: document.getElementById("sessionStatusPanel")?.hidden
+      postLimitVisible: visible("postLimitPanel"),
+      timeLimitHidden: document.getElementById("timeLimitField").hidden,
+      listedFeedsHidden: document.getElementById("listedFeedsField").hidden,
+      listHint: document.getElementById("subredditListHint").textContent,
+      sessionStatusPanelHidden: document.getElementById("sessionStatusPanel").hidden,
+      summaries: {
+        snooze: document.getElementById("snoozeSummary").textContent,
+        feedRules: document.getElementById("feedRulesSummary").textContent,
+        warning: document.getElementById("warningSummary").textContent,
+        breakLink: document.getElementById("breakLinkSummary").textContent
+      }
     };
   })()`);
 
   assert(initial.title === "Reddit Scroll Limiter", "Popup heading is missing.");
-  assert(initial.width === 320, `Expected popup width 320px, got ${initial.width}px.`);
-  assert(initial.scrollWidth <= initial.width, "Popup has horizontal overflow.");
-  assert(initial.controlsPresent, "Popup is missing expected controls.");
+  assert(initial.width === POPUP_WIDTH, `Expected popup width ${POPUP_WIDTH}px, got ${initial.width}px.`);
+  assert(initial.scrollWidth <= POPUP_WIDTH, "Popup has horizontal overflow.");
+  assert(initial.scrollHeight <= POPUP_MAX_HEIGHT, `Default popup needs ${initial.scrollHeight}px, more than Chrome's ${POPUP_MAX_HEIGHT}px popup limit.`);
+  assert(Object.values(initial.bottoms).every((bottom) => bottom <= POPUP_MAX_HEIGHT), `Controls sit below the fold: ${JSON.stringify(initial.bottoms)}.`);
+  assert(initial.switchInHeader, "The on/off switch should sit in the header.");
+  assert(!initial.applyButtonPresent, "The apply-and-refresh button should be gone.");
+  assert(initial.openGroups === 0, "Disclosures should start closed.");
   assert(initial.limit === "100" && initial.slider === "100", "Popup inputs did not load default limit.");
-  assert(initial.enabled === true, "Popup enabled toggle did not default to true.");
+  assert(initial.enabled === true, "Popup enabled switch did not default to on.");
   assert(initial.lockoutMinutes === "30", "Popup break length did not default to 30.");
   assert(initial.resetAfterMinutes === "30", "Popup reset window did not default to 30.");
   assert(initial.limitMode === "posts", "Popup limit mode did not default to posts.");
@@ -157,21 +173,111 @@ async function testPopupUi(extensionId) {
   assert(initial.snoozePostCount === "5", "Popup snooze post count did not default to 5.");
   assert(initial.snoozeMinutes === "5", "Popup snooze length did not default to 5.");
   assert(initial.snoozeLimitPerSession === "1", "Popup snooze limit did not default to 1.");
-  assert(initial.resetText === "Reset session", "Popup reset button text changed unexpectedly.");
-  assert(initial.applyText === "Apply and refresh Reddit tabs", "Popup apply button text changed unexpectedly.");
-  assert(initial.manualButtonsPresent === false, "Popup still renders manual break/disable buttons.");
-  assert(initial.postLimitPanelHidden === false, "Post limit controls should be visible in posts mode.");
-  assert(initial.timeLimitFieldHidden === true, "Time limit controls should be hidden in posts mode.");
-  assert(initial.pauseTimerFieldHidden === true, "Pause-timer controls should be hidden in posts mode.");
-  assert(initial.snoozePostsFieldHidden === false, "Post snooze controls should be visible in posts mode.");
-  assert(initial.snoozeMinutesFieldHidden === true, "Minute snooze controls should be hidden in posts mode.");
-  assert(initial.sessionStatusPanelHidden === true, "Session status should be hidden when there is no active break or snooze.");
+  assert(initial.breakLinkUrl === "", "Popup break link should default to empty.");
+  assert(initial.resetText === "Reset session", `Unexpected reset button text: ${initial.resetText}.`);
+  assert(initial.postLimitVisible && initial.timeLimitHidden, "Posts mode should show the post limit and hide the time limit.");
+  assert(!initial.listedFeedsHidden, "Listed feeds should stay available while every feed is limited.");
+  assert(initial.listHint.startsWith("Used once you pick"), `All-mode hint is wrong: ${initial.listHint}.`);
+  assert(initial.sessionStatusPanelHidden, "Session status should be hidden with no active break or snooze.");
+  assert(
+    JSON.stringify(initial.summaries) === JSON.stringify({ snooze: "5 posts, 1 per session", feedRules: "All feeds", warning: "At 80%", breakLink: "None" }),
+    `Disclosure summaries do not show the current values: ${JSON.stringify(initial.summaries)}.`
+  );
+
+  const screenshots = [await capturePopup(page, "popup-default.png")];
+
+  await page.evaluate(`(() => {
+    const select = document.getElementById("lockoutMinutes");
+    select.focus();
+    select.value = "45";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await sleep(400);
+
+  const saved = await page.evaluate(`(() => {
+    const badge = document.getElementById("savedBadge");
+    const rect = badge.getBoundingClientRect();
+    return {
+      opacity: getComputedStyle(badge).opacity,
+      text: badge.textContent,
+      inBreakSection: Boolean(badge.closest("[aria-labelledby='break-heading']")),
+      top: rect.top,
+      bottom: rect.bottom,
+      right: rect.right,
+      announced: document.getElementById("status").textContent
+    };
+  })()`);
+  assert(saved.opacity === "1" && saved.text === "Saved", `Save confirmation is not showing: ${JSON.stringify(saved)}.`);
+  assert(saved.inBreakSection, "Save confirmation should appear in the section the user changed.");
+  assert(saved.top >= 0 && saved.bottom <= POPUP_MAX_HEIGHT && saved.right <= POPUP_WIDTH, `Save confirmation is outside the popup viewport: ${JSON.stringify(saved)}.`);
+  assert(saved.announced === "Break length saved: 45 minutes", `Screen-reader status is wrong: ${saved.announced}.`);
+  screenshots.push(await capturePopup(page, "popup-saved.png"));
+
+  for (const [id, file] of [
+    ["snoozeGroup", "popup-snooze-open.png"],
+    ["feedRulesGroup", "popup-feed-rules-open.png"],
+    ["warningGroup", "popup-warning-open.png"],
+    ["breakLinkGroup", "popup-break-link-open.png"]
+  ]) {
+    await page.evaluate(`(() => {
+      for (const group of document.querySelectorAll("details")) group.open = group.id === ${JSON.stringify(id)};
+    })()`);
+    await sleep(100);
+    screenshots.push(await capturePopup(page, file));
+  }
+
+  await page.evaluate(`(() => {
+    const input = document.getElementById("breakLinkUrl");
+    input.value = "javascript:alert(1)";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await sleep(300);
+  const rejected = await page.evaluate(`new Promise((resolve) => {
+    chrome.storage.sync.get(["breakLinkUrl"], (stored) => {
+      const error = document.getElementById("breakLinkError");
+      resolve({
+        stored: stored.breakLinkUrl,
+        errorVisible: !error.hidden && error.getClientRects().length > 0,
+        errorText: error.textContent,
+        invalid: document.getElementById("breakLinkUrl").getAttribute("aria-invalid")
+      });
+    });
+  })`);
+  assert(rejected.stored === "", `A javascript: URL was saved: ${rejected.stored}.`);
+  assert(rejected.errorVisible && rejected.invalid === "true", `Invalid break link did not show an inline error: ${JSON.stringify(rejected)}.`);
+  screenshots.push(await capturePopup(page, "popup-break-link-error.png"));
+
+  await page.evaluate(`(() => {
+    const input = document.getElementById("breakLinkUrl");
+    input.value = "example.com";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await sleep(300);
+  const bareHost = await page.evaluate(`new Promise((resolve) => chrome.storage.sync.get(["breakLinkUrl"], resolve))`);
+  assert(bareHost.breakLinkUrl === "", "A URL without http(s):// should be rejected.");
+
+  await page.evaluate(`(() => {
+    const input = document.getElementById("breakLinkUrl");
+    input.value = ${JSON.stringify(BREAK_LINK_URL)};
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await sleep(400);
+  const accepted = await page.evaluate(`new Promise((resolve) => {
+    chrome.storage.sync.get(["breakLinkUrl"], (stored) => resolve({
+      stored: stored.breakLinkUrl,
+      errorHidden: document.getElementById("breakLinkError").hidden,
+      summary: document.getElementById("breakLinkSummary").textContent
+    }));
+  })`);
+  assert(accepted.stored === BREAK_LINK_URL, `Valid break link was not saved: ${accepted.stored}.`);
+  assert(accepted.errorHidden, "The break link error should clear after a valid URL.");
+  assert(accepted.summary === "example.com", `Break link summary should name the host: ${accepted.summary}.`);
 
   await page.evaluate(`new Promise((resolve) => {
     chrome.storage.local.set({
       redditScrollLimiterState: {
         globalLockedUntil: Date.now() + 30 * 60000,
-        disabledRouteKeys: ["subreddit:popular"],
         lastKnownRoute: {
           key: "subreddit:popular",
           label: "r/popular",
@@ -180,8 +286,8 @@ async function testPopupUi(extensionId) {
         },
         routes: {
           "subreddit:popular": {
-            seenPostIds: [],
-            viewedPostCount: 0,
+            seenPostIds: ["link_a"],
+            viewedPostCount: 1,
             sessionStartedAt: Date.now(),
             lastActivityAt: Date.now(),
             activeSeconds: 0,
@@ -196,104 +302,97 @@ async function testPopupUi(extensionId) {
   await sleep(500);
 
   const seededStatus = await page.evaluate(`(() => ({
-    panelHidden: document.getElementById("sessionStatusPanel")?.hidden,
-    breakText: document.getElementById("breakStatus")?.textContent || "",
-    snoozeText: document.getElementById("snoozeStatus")?.textContent || ""
+    panelHidden: document.getElementById("sessionStatusPanel").hidden,
+    breakText: document.getElementById("breakStatus").textContent,
+    snoozeText: document.getElementById("snoozeStatus").textContent
   }))()`);
-
-  assert(seededStatus.panelHidden === false, "Popup did not reveal session status for an active break/snooze.");
+  assert(seededStatus.panelHidden === false, "Popup did not reveal session status for an active break or snooze.");
   assert(seededStatus.breakText.includes("Break active until"), "Popup did not render seeded break status.");
   assert(seededStatus.snoozeText.includes("Snoozed until"), "Popup did not render seeded snooze status.");
 
   await page.evaluate(`(() => {
-    document.getElementById("limitMode").value = "time";
-    document.getElementById("limitMode").dispatchEvent(new Event("change", { bubbles: true }));
-    document.getElementById("timeLimitMinutes").value = "45";
-    document.getElementById("timeLimitMinutes").dispatchEvent(new Event("change", { bubbles: true }));
-    document.getElementById("snoozePostCount").value = "10";
-    document.getElementById("snoozePostCount").dispatchEvent(new Event("change", { bubbles: true }));
-    document.getElementById("snoozeMinutes").value = "10";
-    document.getElementById("snoozeMinutes").dispatchEvent(new Event("change", { bubbles: true }));
-    document.getElementById("pauseTimerWhenTabHidden").checked = false;
-    document.getElementById("pauseTimerWhenTabHidden").dispatchEvent(new Event("change", { bubbles: true }));
+    const change = (id, value) => {
+      const element = document.getElementById(id);
+      if (typeof value === "boolean") element.checked = value; else element.value = value;
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    change("limitMode", "time");
+    change("timeLimitMinutes", "45");
+    change("snoozePostCount", "10");
+    change("snoozeMinutes", "10");
+    change("pauseTimerWhenTabHidden", false);
     document.getElementById("subredditMode").value = "only_listed";
-    document.getElementById("subredditList").value = "r/popular, Popular, AskReddit, home";
-    document.getElementById("subredditList").dispatchEvent(new Event("change", { bubbles: true }));
-    document.getElementById("warningEnabled").checked = false;
-    document.getElementById("warningEnabled").dispatchEvent(new Event("change", { bubbles: true }));
-    document.getElementById("warningThresholdPercent").value = "90";
-    document.getElementById("warningThresholdPercent").dispatchEvent(new Event("change", { bubbles: true }));
+    change("subredditList", "r/popular, Popular, AskReddit, home");
+    change("warningEnabled", false);
+    change("warningThresholdPercent", "90");
   })()`);
   await sleep(700);
 
-  const storedNewControls = await page.evaluate(`new Promise((resolve) => {
-    chrome.storage.sync.get([
-      "limitMode",
-      "timeLimitMinutes",
-      "snoozePostCount",
-      "snoozeMinutes",
-      "pauseTimerWhenTabHidden",
-      "subredditMode",
-      "subredditAllowlist",
-      "warningEnabled",
-      "warningThresholdPercent"
-    ], resolve);
-  })`);
-
-  assert(storedNewControls.limitMode === "time", "Limit mode control did not persist.");
-  assert(storedNewControls.timeLimitMinutes === 45, "Time limit control did not persist.");
-  assert(storedNewControls.snoozePostCount === 10, "Snooze post count control did not persist.");
-  assert(storedNewControls.snoozeMinutes === 10, "Snooze minute control did not persist.");
-  assert(storedNewControls.pauseTimerWhenTabHidden === false, "Pause-timer toggle did not persist.");
-  assert(storedNewControls.subredditMode === "only_listed", "Subreddit mode did not persist.");
+  const stored = await page.evaluate(`new Promise((resolve) => chrome.storage.sync.get(null, resolve))`);
+  assert(stored.limitMode === "time", "Limit mode control did not persist.");
+  assert(stored.timeLimitMinutes === 45, "Time limit control did not persist.");
+  assert(stored.snoozePostCount === 10, "Snooze post count control did not persist.");
+  assert(stored.snoozeMinutes === 10, "Snooze minute control did not persist.");
+  assert(stored.pauseTimerWhenTabHidden === false, "Pause-timer toggle did not persist.");
+  assert(stored.subredditMode === "only_listed", "Subreddit mode did not persist.");
   assert(
-    JSON.stringify(storedNewControls.subredditAllowlist) === JSON.stringify(["popular", "askreddit", "home"]),
-    `Subreddit allowlist did not normalize correctly: ${JSON.stringify(storedNewControls.subredditAllowlist)}.`
+    JSON.stringify(stored.subredditAllowlist) === JSON.stringify(["popular", "askreddit", "home"]),
+    `Subreddit allowlist did not normalize correctly: ${JSON.stringify(stored.subredditAllowlist)}.`
   );
-  assert(storedNewControls.warningEnabled === false, "Warning toggle did not persist.");
-  assert(storedNewControls.warningThresholdPercent === 90, "Warning threshold did not persist.");
-
-  await page.evaluate(`(() => {
-    document.getElementById("subredditMode").value = "exclude_listed";
-    document.getElementById("subredditList").value = "popular";
-    document.getElementById("subredditList").dispatchEvent(new Event("change", { bubbles: true }));
-  })()`);
-  await sleep(700);
-
-  const excludedRuleStatus = await page.evaluate(`new Promise((resolve) => {
-    chrome.storage.sync.get(["subredditMode", "subredditBlocklist"], (stored) => {
-      resolve({
-        mode: stored.subredditMode,
-        blocklist: stored.subredditBlocklist || [],
-        panelHidden: document.getElementById("sessionStatusPanel")?.hidden
-      });
-    });
-  })`);
-
-  assert(excludedRuleStatus.mode === "exclude_listed", "Exclude-listed mode did not persist.");
-  assert(JSON.stringify(excludedRuleStatus.blocklist) === JSON.stringify(["popular"]), "Exclude-listed blocklist did not persist.");
-  assert(excludedRuleStatus.panelHidden === false, "Changing feed rules should not hide an active session status.");
+  assert(stored.warningEnabled === false, "Warning toggle did not persist.");
+  assert(stored.warningThresholdPercent === 90, "Warning threshold did not persist.");
 
   const timeVisibility = await page.evaluate(`(() => ({
     postLimitPanelHidden: document.getElementById("postLimitPanel").hidden,
     timeLimitFieldHidden: document.getElementById("timeLimitField").hidden,
     pauseTimerFieldHidden: document.getElementById("pauseTimerField").hidden,
     snoozePostsFieldHidden: document.getElementById("snoozePostsField").hidden,
-    snoozeMinutesFieldHidden: document.getElementById("snoozeMinutesField").hidden
+    snoozeMinutesFieldHidden: document.getElementById("snoozeMinutesField").hidden,
+    snoozeSummary: document.getElementById("snoozeSummary").textContent,
+    feedRulesSummary: document.getElementById("feedRulesSummary").textContent,
+    warningSummary: document.getElementById("warningSummary").textContent
   }))()`);
   assert(timeVisibility.postLimitPanelHidden === true, "Post limit controls should be hidden in time mode.");
   assert(timeVisibility.timeLimitFieldHidden === false, "Time limit controls should be visible in time mode.");
   assert(timeVisibility.pauseTimerFieldHidden === false, "Pause-timer controls should be visible in time mode.");
   assert(timeVisibility.snoozePostsFieldHidden === true, "Post snooze controls should be hidden in time mode.");
   assert(timeVisibility.snoozeMinutesFieldHidden === false, "Minute snooze controls should be visible in time mode.");
+  assert(timeVisibility.snoozeSummary === "10 minutes, 1 per session", `Snooze summary did not follow the change: ${timeVisibility.snoozeSummary}.`);
+  assert(timeVisibility.feedRulesSummary === "Only listed (3)", `Feed rules summary did not follow the change: ${timeVisibility.feedRulesSummary}.`);
+  assert(timeVisibility.warningSummary === "Off", `Warning summary did not follow the change: ${timeVisibility.warningSummary}.`);
+
+  const listAcrossModes = [];
+  for (const mode of ["all", "exclude_listed", "all", "only_listed"]) {
+    await page.evaluate(`(() => {
+      const select = document.getElementById("subredditMode");
+      select.value = ${JSON.stringify(mode)};
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await sleep(400);
+    listAcrossModes.push(await page.evaluate(`new Promise((resolve) => {
+      chrome.storage.sync.get(["subredditAllowlist", "subredditBlocklist"], (stored) => resolve({
+        mode: ${JSON.stringify(mode)},
+        hidden: document.getElementById("listedFeedsField").hidden,
+        value: document.getElementById("subredditList").value,
+        hint: document.getElementById("subredditListHint").textContent,
+        summary: document.getElementById("feedRulesSummary").textContent,
+        allowlist: stored.subredditAllowlist
+      }));
+    })`));
+  }
+  for (const step of listAcrossModes) {
+    assert(!step.hidden, `Listed feeds should stay visible in ${step.mode} mode.`);
+    assert(step.value === "popular, askreddit, home", `Listed feeds lost their value in ${step.mode} mode: ${JSON.stringify(step)}.`);
+    assert(JSON.stringify(step.allowlist) === JSON.stringify(["popular", "askreddit", "home"]), `The stored allowlist changed in ${step.mode} mode: ${JSON.stringify(step.allowlist)}.`);
+  }
+  assert(listAcrossModes[0].hint === "Used once you pick Only limit or Do not limit listed feeds.", `All-mode hint is wrong: ${listAcrossModes[0].hint}.`);
+  assert(listAcrossModes[0].summary === "All feeds (3 listed)", `All-mode summary should show the mode and count: ${listAcrossModes[0].summary}.`);
+  assert(listAcrossModes[1].summary === "All except listed (3)", `Exclude-mode summary is wrong: ${listAcrossModes[1].summary}.`);
 
   await page.evaluate(`(() => {
-    document.getElementById("limitMode").value = "posts";
-    document.getElementById("limitMode").dispatchEvent(new Event("change", { bubbles: true }));
-  })()`);
-  await sleep(300);
-
-  await page.evaluate(`(() => {
+    const mode = document.getElementById("limitMode");
+    mode.value = "posts";
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
     const input = document.getElementById("postLimit");
     input.value = "10";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -302,223 +401,300 @@ async function testPopupUi(extensionId) {
   })()`);
   await sleep(700);
 
+  const afterFirstClick = await page.evaluate(`new Promise((resolve) => {
+    chrome.storage.local.get(["redditScrollLimiterState"], (items) => resolve({
+      text: document.getElementById("resetBtn").textContent,
+      globalLockedUntil: items.redditScrollLimiterState?.globalLockedUntil || null
+    }));
+  })`);
+  assert(afterFirstClick.text === "Confirm reset", `First reset click should ask for confirmation, got "${afterFirstClick.text}".`);
+  assert(afterFirstClick.globalLockedUntil !== null, "One click must not reset the session.");
+
+  await page.evaluate(`document.getElementById("resetBtn").click()`);
+  await sleep(700);
+
   const afterReset = await page.evaluate(`new Promise((resolve) => {
     chrome.storage.local.get(["redditScrollLimiterState"], (items) => {
       const state = items.redditScrollLimiterState || {};
       resolve({
         limit: document.getElementById("postLimit").value,
         slider: document.getElementById("postLimitSlider").value,
-        display: document.getElementById("valueDisplay").textContent,
+        text: document.getElementById("resetBtn").textContent,
         globalLockedUntil: state.globalLockedUntil || null,
-        disabledRouteKeys: state.disabledRouteKeys || [],
         routeSession: state.routes?.["subreddit:popular"] || {}
       });
     });
   })`);
-
-  assert(afterReset.limit === "10", "Session reset should not change the numeric post limit.");
-  assert(afterReset.slider === "10", "Session reset should not change the slider post limit.");
-  assert(afterReset.display === "10", "Session reset should not change the display output.");
-  assert(afterReset.globalLockedUntil === null, "Session reset did not clear active break lockout.");
-  assert(!afterReset.disabledRouteKeys.includes("subreddit:popular"), "Session reset did not clear the current feed disable.");
+  assert(afterReset.limit === "10" && afterReset.slider === "10", "Session reset should not change the post limit.");
+  assert(afterReset.text === "Session reset", `Reset button should confirm the reset, got "${afterReset.text}".`);
+  assert(afterReset.globalLockedUntil === null, "Session reset did not clear the active break.");
   assert(Array.isArray(afterReset.routeSession.seenPostIds) && afterReset.routeSession.seenPostIds.length === 0, "Session reset did not clear viewed posts.");
   assert(afterReset.routeSession.postSnoozeAllowance === 0, "Session reset did not clear post snooze allowance.");
 
-  const screenshot = path.join(ARTIFACTS_DIR, "popup-ui.png");
-  await captureScreenshot(page, screenshot);
-  page.close();
-
-  return { screenshot };
+  await page.closeTab();
+  return { screenshots };
 }
 
-async function setExtensionStorage(extensionId, postLimit) {
-  const page = await newPage(`chrome-extension://${extensionId}/popup/popup.html`);
-  await page.send("Runtime.enable");
+async function testLightBlocker() {
+  const page = await openFixtureTab();
+  await loadFixtureFeed(page, "light");
+  const dialog = await readDialog(page);
 
-  try {
-    await page.waitFor("Page.loadEventFired", 10000);
-  } catch {
-    await sleep(1000);
-  }
+  assert(dialog.present, "Blocker overlay did not appear.");
+  assert(dialog.inShadowRoot, "The dialog should render inside a shadow root.");
+  assert(!dialog.warningPresent, "Warning toast remained visible after blocker appeared.");
+  assert(dialog.blocked && dialog.htmlBlocked, "Blocker classes were not applied.");
+  assert(dialog.bodyOverflow === "hidden" && dialog.htmlOverflow === "hidden", "Page scroll was not locked.");
+  assert(dialog.theme === "light", `A light page should get the light dialog, got ${dialog.theme}.`);
+  assert(dialog.surfaceLuminance > 0.8, `Light dialog surface is not light: ${dialog.surface}.`);
+  assert(dialog.title === "Time for a break", `Blocker title is wrong: ${dialog.title}.`);
+  assert(dialog.titleWeight === "700" && dialog.titleColor !== "rgb(255, 0, 0)", `Page CSS leaked into the dialog title: weight ${dialog.titleWeight}, color ${dialog.titleColor}.`);
+  assert(dialog.titleFont.includes("system-ui"), `Dialog title fell back to the browser default font: ${dialog.titleFont}.`);
+  assert(dialog.buttonBackgrounds.every((color) => color !== "rgb(0, 255, 0)"), "Page CSS leaked into the dialog buttons.");
+  assert(dialog.message === "You've scrolled through 100 posts.", `Blocker count text is wrong: ${dialog.message}.`);
+  assert(/^Feeds reopen in \d{1,2}:\d{2}$/.test(dialog.countdown), `Blocker countdown is wrong: ${dialog.countdown}.`);
+  assert(!/Come back in|paused until/.test(dialog.text), `The dialog states the end time more than once: ${dialog.text}.`);
+  assert(JSON.stringify(dialog.buttons) === JSON.stringify(["Return to viewed posts", "Allow 5 more posts"]), `Blocker actions are wrong: ${JSON.stringify(dialog.buttons)}.`);
+  assert(JSON.stringify(dialog.primary) === JSON.stringify(["Return to viewed posts"]), `Expected one primary action: ${JSON.stringify(dialog.primary)}.`);
+  assert(dialog.focused === "Return to viewed posts", `Primary blocker button was not focused: ${dialog.focused}.`);
+  assert(dialog.minButtonHeight >= 40, `Dialog buttons are shorter than 40px: ${dialog.minButtonHeight}.`);
+  assert(dialog.hostRect.x === 0 && dialog.hostRect.y === 0, "Overlay is not anchored to the viewport origin.");
+  assert(dialog.hostRect.width >= dialog.viewport.width - 2 && dialog.hostRect.height >= dialog.viewport.height - 2, `Overlay does not cover the viewport: ${JSON.stringify(dialog)}.`);
+  assert(dialog.dialogWidth <= 440, "Blocker dialog is wider than intended.");
 
-  await page.evaluate(`new Promise((resolve) => {
-    chrome.storage.sync.set({
-      postLimit: ${postLimit},
-      enabled: true,
-      resetAfterMinutes: 30,
-      lockoutMinutes: 30,
-      snoozeEnabled: true,
-      snoozeMinutes: 5,
-      snoozePostCount: 5,
-      snoozeLimitPerSession: 1,
-      showCountdown: true,
-      limitMode: "posts",
-      timeLimitMinutes: 30,
-      pauseTimerWhenTabHidden: true,
-      subredditMode: "all",
-      subredditAllowlist: [],
-      subredditBlocklist: [],
-      warningEnabled: true,
-      warningThresholdPercent: 80
-    }, resolve);
-  })`);
-  await page.evaluate(`new Promise((resolve) => {
-    chrome.storage.local.clear(resolve);
-  })`);
-  const stored = await page.evaluate(`new Promise((resolve) => {
-    chrome.storage.sync.get([
-      "postLimit",
-      "enabled",
-      "lockoutMinutes",
-      "resetAfterMinutes",
-      "snoozeEnabled",
-      "snoozePostCount",
-      "limitMode",
-      "timeLimitMinutes",
-      "pauseTimerWhenTabHidden",
-      "subredditMode",
-      "warningEnabled",
-      "warningThresholdPercent"
-    ], resolve);
-  })`);
-  page.close();
+  await sleep(1300);
+  const laterCountdown = await page.evaluate(`document.getElementById("reddit-scroll-limiter-overlay").shadowRoot.querySelector(".countdown").textContent`);
+  assert(laterCountdown !== dialog.countdown, `The countdown did not tick: ${laterCountdown}.`);
 
-  assert(stored.postLimit === postLimit, `Storage setup failed: expected ${postLimit}, got ${stored.postLimit}.`);
-  assert(stored.enabled === true, "Storage setup failed: expected enabled true.");
-  assert(stored.lockoutMinutes === 30, "Storage setup failed: expected lockoutMinutes 30.");
-  assert(stored.resetAfterMinutes === 30, "Storage setup failed: expected resetAfterMinutes 30.");
-  assert(stored.snoozeEnabled === true, "Storage setup failed: expected snoozeEnabled true.");
-  assert(stored.snoozePostCount === 5, "Storage setup failed: expected snoozePostCount 5.");
-  assert(stored.limitMode === "posts", "Storage setup failed: expected limitMode posts.");
-  assert(stored.timeLimitMinutes === 30, "Storage setup failed: expected timeLimitMinutes 30.");
-  assert(stored.pauseTimerWhenTabHidden === true, "Storage setup failed: expected pauseTimerWhenTabHidden true.");
-  assert(stored.subredditMode === "all", "Storage setup failed: expected subredditMode all.");
-  assert(stored.warningEnabled === true, "Storage setup failed: expected warningEnabled true.");
-  assert(stored.warningThresholdPercent === 80, "Storage setup failed: expected warningThresholdPercent 80.");
-}
+  const secondary = dialog.buttonCenters[1];
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: secondary.x, y: secondary.y });
+  await sleep(300);
+  const hoveredBackground = await page.evaluate(`getComputedStyle(document.getElementById("reddit-scroll-limiter-overlay").shadowRoot.querySelectorAll("button")[1]).backgroundColor`);
+  assert(hoveredBackground !== dialog.buttonBackgrounds[1], `Secondary button did not answer hover: ${hoveredBackground}.`);
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+  await sleep(300);
 
-async function testBlockerUi() {
-  const page = await connectToFirstPage();
-  await page.send("Page.enable");
-  await page.send("Runtime.enable");
-  await page.send("Emulation.setDeviceMetricsOverride", {
-    width: 1200,
-    height: 900,
-    deviceScaleFactor: 1,
-    mobile: false
-  });
-
-  await page.send("Page.navigate", { url: "https://old.reddit.com/" });
-  try {
-    await page.waitFor("Page.loadEventFired", 20000);
-  } catch {
-    await sleep(5000);
-  }
-
-  await sleep(3000);
-  await injectSyntheticRedditFeed(page);
-  await scrollUntilLimiterAppears(page);
-
-  const overlay = await page.evaluate(`(() => {
-    const overlay = document.getElementById("reddit-scroll-limiter-overlay");
-    const dialog = overlay?.querySelector(".reddit-scroll-limiter-dialog");
-    const primary = overlay?.querySelector("button");
-    const overlayRect = overlay?.getBoundingClientRect();
-    const dialogRect = dialog?.getBoundingClientRect();
-    return {
-      present: Boolean(overlay),
-      warningPresent: Boolean(document.getElementById("reddit-scroll-limiter-warning")),
-      text: overlay?.innerText || "",
-      blocked: document.body.classList.contains("reddit-scroll-limiter-blocked"),
-      htmlBlocked: document.documentElement.classList.contains("reddit-scroll-limiter-blocked"),
-      bodyOverflow: getComputedStyle(document.body).overflow,
-      htmlOverflow: getComputedStyle(document.documentElement).overflow,
-      activeText: document.activeElement?.textContent || "",
-      viewport: {
-        width: document.documentElement.clientWidth,
-        height: window.innerHeight
-      },
-      overlayRect: overlayRect && {
-        x: Math.round(overlayRect.x),
-        y: Math.round(overlayRect.y),
-        width: Math.round(overlayRect.width),
-        height: Math.round(overlayRect.height)
-      },
-      dialogRect: dialogRect && {
-        width: Math.round(dialogRect.width),
-        height: Math.round(dialogRect.height)
-      },
-      buttons: Array.from(overlay?.querySelectorAll("button") || []).map((button) => button.textContent)
-    };
-  })()`);
-
-  assert(overlay.present, "Blocker overlay did not appear.");
-  assert(!overlay.warningPresent, "Warning toast remained visible after blocker appeared.");
-  assert(overlay.blocked, "Blocker body class was not applied.");
-  assert(overlay.htmlBlocked, "Blocker html class was not applied.");
-  assert(overlay.bodyOverflow === "hidden", `Body scroll was not locked: ${overlay.bodyOverflow}.`);
-  assert(overlay.htmlOverflow === "hidden", `Document scroll was not locked: ${overlay.htmlOverflow}.`);
-  assert(overlay.text.includes("Time for a break"), "Blocker title is missing.");
-  assert(overlay.text.includes("You have scrolled through 100 posts"), "Blocker count text is missing.");
-  assert(overlay.text.includes("Reddit scrolling is paused until"), "Blocker countdown text is missing.");
-  assert(overlay.activeText === "Back to viewed posts", "Primary blocker button was not focused.");
-  assert(overlay.overlayRect.x === 0 && overlay.overlayRect.y === 0, "Overlay is not anchored to the viewport origin.");
-  assert(overlay.overlayRect.width >= overlay.viewport.width - 2, `Overlay width does not cover the viewport: ${JSON.stringify(overlay)}.`);
-  assert(overlay.overlayRect.height >= overlay.viewport.height - 2, `Overlay height does not cover the viewport: ${JSON.stringify(overlay)}.`);
-  assert(overlay.dialogRect.width <= 440, "Blocker dialog is wider than intended.");
-  assert(
-    overlay.buttons.includes("Back to viewed posts") &&
-    overlay.buttons.includes("Snooze 5 posts") &&
-    !overlay.buttons.includes("Hide message"),
-    "Blocker actions are missing."
-  );
-
-  const screenshot = path.join(ARTIFACTS_DIR, "blocker-ui.png");
+  const screenshot = path.join(ARTIFACTS_DIR, "dialog-light.png");
   await captureScreenshot(page, screenshot);
 
-  await page.send("Input.dispatchKeyEvent", {
-    type: "keyDown",
-    key: "Escape",
-    code: "Escape",
-    windowsVirtualKeyCode: 27
-  });
-  await sleep(250);
-
-  const hidden = await page.evaluate(`Boolean(document.getElementById("reddit-scroll-limiter-overlay")?.hidden)`);
-  assert(!hidden, "Escape should not hide the blocker message.");
-
-  await page.send("Input.dispatchMouseEvent", {
-    type: "mouseWheel",
-    x: 600,
-    y: 450,
-    deltaY: 300,
-    deltaX: 0
-  });
+  await pressKey(page, "Escape", "Escape", 27);
+  await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 600, y: 450, deltaY: 300, deltaX: 0 });
   await sleep(500);
+  assert(await overlayPresent(page), "Escape or the wheel removed the blocker.");
 
-  const restored = await page.evaluate(`(() => {
-    const overlay = document.getElementById("reddit-scroll-limiter-overlay");
-    return Boolean(overlay) && !overlay.hidden;
-  })()`);
-  assert(restored, "Blocker message disappeared after scroll.");
-
-  await page.evaluate(`document.querySelector("#reddit-scroll-limiter-overlay button").click()`);
+  await page.evaluate(`document.getElementById("reddit-scroll-limiter-overlay").shadowRoot.querySelector("button").click()`);
   await sleep(1200);
 
   const cleared = await page.evaluate(`(() => ({
     overlayPresent: Boolean(document.getElementById("reddit-scroll-limiter-overlay")),
     blocked: document.body.classList.contains("reddit-scroll-limiter-blocked"),
-    htmlBlocked: document.documentElement.classList.contains("reddit-scroll-limiter-blocked"),
     scrollY: window.scrollY
   }))()`);
-
-  assert(!cleared.overlayPresent, "Return button did not clear overlay.");
-  assert(!cleared.blocked, "Return button did not clear blocked state.");
-  assert(!cleared.htmlBlocked, "Return button did not clear html blocked state.");
+  assert(!cleared.overlayPresent && !cleared.blocked, "Return button did not clear the blocker.");
   assert(cleared.scrollY < 25600, `Return button did not move back up the feed: ${cleared.scrollY}.`);
 
-  page.close();
+  await page.evaluate(`document.getElementById("rsl-test-search").focus()`);
+  await pressKey(page, " ", "Space", 32, " ");
+  await pressKey(page, "ArrowDown", "ArrowDown", 40);
+  await sleep(500);
+  const typed = await page.evaluate(`(() => ({
+    value: document.getElementById("rsl-test-search").value,
+    overlayPresent: Boolean(document.getElementById("reddit-scroll-limiter-overlay"))
+  }))()`);
+  assert(typed.value === " ", `Space did not reach the search box: ${JSON.stringify(typed.value)}.`);
+  assert(!typed.overlayPresent, "Typing in a page input brought the blocker back.");
+
+  await page.evaluate(`document.activeElement.blur()`);
+  await pressKey(page, " ", "Space", 32);
+  await sleep(500);
+  assert(await overlayPresent(page), "Space on the page should bring the blocker back after returning to viewed posts.");
+
+  await page.closeTab();
   return { screenshot };
+}
+
+async function testDarkBlockerWithBreakLink() {
+  const page = await openFixtureTab();
+  await loadFixtureFeed(page, "dark");
+  const dialog = await readDialog(page);
+
+  assert(dialog.present, "Blocker overlay did not appear on the dark page.");
+  assert(dialog.theme === "dark", `A dark page should get the dark dialog, got ${dialog.theme}.`);
+  assert(dialog.surfaceLuminance < 0.2, `Dark dialog surface is not dark: ${dialog.surface}.`);
+  assert(dialog.titleLuminance > 0.8, `Dark dialog title is not readable: ${dialog.titleColor}.`);
+  assert(dialog.message === "You've scrolled through 100 posts.", `Dark blocker count text is wrong: ${dialog.message}.`);
+  assert(
+    JSON.stringify(dialog.buttons) === JSON.stringify(["Go to example.com", "Return to viewed posts", "Allow 5 more posts"]),
+    `Break link actions are wrong: ${JSON.stringify(dialog.buttons)}.`
+  );
+  assert(JSON.stringify(dialog.primary) === JSON.stringify(["Go to example.com"]), `The break link should be the one primary action: ${JSON.stringify(dialog.primary)}.`);
+  assert(dialog.focused === "Go to example.com", `Break link button was not focused: ${dialog.focused}.`);
+
+  const screenshot = path.join(ARTIFACTS_DIR, "dialog-dark.png");
+  await captureScreenshot(page, screenshot);
+
+  await page.evaluate(`document.getElementById("reddit-scroll-limiter-overlay").shadowRoot.querySelector("button.primary").click()`);
+  await sleep(2000);
+  const href = await page.evaluate("location.href");
+  assert(href === BREAK_LINK_URL, `Break link did not navigate the tab: ${href}.`);
+
+  await page.closeTab();
+  return { screenshot };
+}
+
+async function openFixtureTab() {
+  const page = await newPage("about:blank");
+  await page.send("Page.enable");
+  await page.send("Runtime.enable");
+  await setViewport(page, 1200, 900);
+  await page.send("Fetch.enable", {
+    patterns: [
+      { urlPattern: `${FIXTURE_ORIGIN}/*`, requestStage: "Request" },
+      { urlPattern: "https://example.com/*", requestStage: "Request" }
+    ]
+  });
+  page.on("Fetch.requestPaused", ({ requestId, request }) => {
+    const url = new URL(request.url);
+    const html = url.hostname === "example.com"
+      ? "<!DOCTYPE html><title>Break link target</title><p>Break link target</p>"
+      : url.pathname === "/" ? buildFixtureFeed(url.searchParams.get("theme")) : "";
+    page.send("Fetch.fulfillRequest", {
+      requestId,
+      responseCode: html ? 200 : 404,
+      responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
+      body: Buffer.from(html).toString("base64")
+    });
+  });
+  return page;
+}
+
+function buildFixtureFeed(theme) {
+  const dark = theme === "dark";
+  const posts = Array.from({ length: 112 }, (_, index) => {
+    const id = (index + 1).toString(36);
+    return `<article aria-label="Test Reddit post ${index + 1}"><h3>Test post ${index + 1}</h3><a href="/r/test/comments/${id}/test_post_${index + 1}">Comments</a></article>`;
+  }).join("");
+
+  // The h2 and button rules stand in for Reddit's page CSS, which used to leak into the dialog.
+  return `<!DOCTYPE html><html><head><title>Fixture feed</title><style>
+    body { margin: 0; background: ${dark ? "#0e1113" : "#ffffff"}; color: ${dark ? "#eef1f3" : "#0f1a1c"}; font-family: sans-serif; }
+    header { position: fixed; top: 0; left: 0; right: 0; z-index: 10; padding: 8px 20px; background: inherit; }
+    main { padding: 60px 20px 20px; }
+    article { display: block; height: 220px; margin: 0 0 20px; padding: 16px; border: 1px solid #8884; background: ${dark ? "#181c1f" : "#f6f7f8"}; }
+    h2 { font-weight: 300 !important; color: red !important; }
+    button { background: lime !important; }
+  </style></head><body><header><input id="rsl-test-search" type="search" placeholder="Search Reddit"></header><main>${posts}</main></body></html>`;
+}
+
+async function loadFixtureFeed(page, theme) {
+  await page.send("Page.navigate", { url: `${FIXTURE_ORIGIN}/?theme=${theme}` });
+  await waitForLoad(page);
+  await sleep(1500);
+  await page.evaluate(`new Promise((resolve) => {
+    let y = 0;
+    const timer = setInterval(() => {
+      y += 260;
+      window.scrollTo(0, y);
+      if (document.getElementById("reddit-scroll-limiter-overlay") || y > document.documentElement.scrollHeight) {
+        clearInterval(timer);
+        setTimeout(resolve, 900);
+      }
+    }, 35);
+  })`);
+}
+
+function readDialog(page) {
+  return page.evaluate(`(() => {
+    const host = document.getElementById("reddit-scroll-limiter-overlay");
+    const root = host?.shadowRoot;
+    const dialog = root?.querySelector("[role=dialog]");
+    const buttons = Array.from(root?.querySelectorAll("button") || []);
+    const hostRect = host?.getBoundingClientRect();
+    const surface = dialog ? getComputedStyle(dialog).backgroundColor : "";
+    const luminance = (color) => {
+      const [r, g, b] = (color.match(/\\d+/g) || [0, 0, 0]).map(Number);
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    };
+    const title = root?.querySelector("h2");
+    return {
+      present: Boolean(host),
+      inShadowRoot: Boolean(dialog) && !document.querySelector("[role=dialog]"),
+      warningPresent: Boolean(document.getElementById("reddit-scroll-limiter-warning")),
+      blocked: document.body.classList.contains("reddit-scroll-limiter-blocked"),
+      htmlBlocked: document.documentElement.classList.contains("reddit-scroll-limiter-blocked"),
+      bodyOverflow: getComputedStyle(document.body).overflow,
+      htmlOverflow: getComputedStyle(document.documentElement).overflow,
+      theme: host?.dataset.theme,
+      surface,
+      surfaceLuminance: luminance(surface),
+      text: dialog?.innerText || "",
+      title: title?.textContent || "",
+      titleWeight: title ? getComputedStyle(title).fontWeight : "",
+      titleColor: title ? getComputedStyle(title).color : "",
+      titleLuminance: luminance(title ? getComputedStyle(title).color : ""),
+      titleFont: title ? getComputedStyle(title).fontFamily : "",
+      message: root?.querySelector(".message")?.textContent || "",
+      countdown: root?.querySelector(".countdown")?.textContent || "",
+      buttons: buttons.map((button) => button.textContent),
+      primary: buttons.filter((button) => button.classList.contains("primary")).map((button) => button.textContent),
+      buttonBackgrounds: buttons.map((button) => getComputedStyle(button).backgroundColor),
+      buttonCenters: buttons.map((button) => {
+        const rect = button.getBoundingClientRect();
+        return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+      }),
+      minButtonHeight: Math.min(...buttons.map((button) => button.getBoundingClientRect().height)),
+      focused: root?.activeElement?.textContent || "",
+      viewport: { width: document.documentElement.clientWidth, height: window.innerHeight },
+      hostRect: hostRect && { x: Math.round(hostRect.x), y: Math.round(hostRect.y), width: Math.round(hostRect.width), height: Math.round(hostRect.height) },
+      dialogWidth: dialog ? Math.round(dialog.getBoundingClientRect().width) : 0
+    };
+  })()`);
+}
+
+function overlayPresent(page) {
+  return page.evaluate(`Boolean(document.getElementById("reddit-scroll-limiter-overlay"))`);
+}
+
+async function pressKey(page, key, code, keyCode, text) {
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, ...(text ? { text } : {}) });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
+}
+
+async function setExtensionStorage(extensionId, overrides = {}) {
+  const page = await newPage(`chrome-extension://${extensionId}/popup/popup.html`);
+  await page.send("Runtime.enable");
+  await waitForLoad(page);
+
+  const settings = { ...DEFAULT_TEST_SETTINGS, ...overrides };
+  await page.evaluate(`new Promise((resolve) => chrome.storage.sync.set(${JSON.stringify(settings)}, resolve))`);
+  await page.evaluate(`new Promise((resolve) => chrome.storage.local.clear(resolve))`);
+  const stored = await page.evaluate(`new Promise((resolve) => chrome.storage.sync.get(null, resolve))`);
+  await page.closeTab();
+
+  for (const [key, value] of Object.entries(settings)) {
+    assert(JSON.stringify(stored[key]) === JSON.stringify(value), `Storage setup failed for ${key}: ${JSON.stringify(stored[key])}.`);
+  }
+}
+
+async function capturePopup(page, fileName) {
+  const height = await page.evaluate("document.documentElement.scrollHeight");
+  await setViewport(page, POPUP_WIDTH, Math.max(POPUP_MAX_HEIGHT, height));
+  const filePath = path.join(ARTIFACTS_DIR, fileName);
+  await captureScreenshot(page, filePath);
+  await setViewport(page, POPUP_WIDTH, POPUP_MAX_HEIGHT);
+  return filePath;
+}
+
+function setViewport(page, width, height) {
+  return page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+}
+
+async function waitForLoad(page) {
+  try {
+    await page.waitFor("Page.loadEventFired", 10000);
+  } catch {
+    await sleep(1000);
+  }
 }
 
 async function captureScreenshot(page, filePath) {
@@ -528,43 +704,6 @@ async function captureScreenshot(page, filePath) {
   });
 
   fs.writeFileSync(filePath, Buffer.from(result.data, "base64"));
-}
-
-async function injectSyntheticRedditFeed(page) {
-  await page.evaluate(`(() => {
-    document.body.innerHTML = '<main id="rsl-test-feed" style="padding:20px;background:#f6f7f8;"></main>';
-    const feed = document.getElementById("rsl-test-feed");
-
-    for (let index = 1; index <= 112; index += 1) {
-      const post = document.createElement("article");
-      post.setAttribute("aria-label", "Test Reddit post " + index);
-      post.style.cssText = "height:220px;margin:0 0 20px;padding:16px;background:white;border:1px solid #ddd;display:block;";
-      post.innerHTML =
-        '<h3>Test post ' + index + '</h3>' +
-        '<a href="/r/test/comments/' + index.toString(36) + '/test_post_' + index + '">Comments</a>' +
-        '<p>Smoke test content</p>';
-      feed.appendChild(post);
-    }
-  })()`);
-
-  await sleep(1200);
-}
-
-async function scrollUntilLimiterAppears(page) {
-  await page.send("Runtime.evaluate", {
-    expression: `new Promise((resolve) => {
-      let y = 0;
-      const timer = setInterval(() => {
-        y += 260;
-        window.scrollTo(0, y);
-        if (document.getElementById("reddit-scroll-limiter-overlay") || y > document.documentElement.scrollHeight) {
-          clearInterval(timer);
-          setTimeout(resolve, 900);
-        }
-      }, 35);
-    })`,
-    awaitPromise: true
-  });
 }
 
 function resolveBrowserPath() {
@@ -605,13 +744,6 @@ function launchBrowser(browserPath, profileDir) {
   ], { stdio: "ignore" });
 }
 
-async function connectToFirstPage() {
-  const targets = await waitForJson(`http://127.0.0.1:${REMOTE_DEBUGGING_PORT}/json/list`);
-  const target = targets.find((candidate) => candidate.type === "page");
-  assert(target, "No page target found.");
-  return connect(target.webSocketDebuggerUrl);
-}
-
 async function newPage(url) {
   const endpoint = `http://127.0.0.1:${REMOTE_DEBUGGING_PORT}/json/new?${encodeURIComponent(url)}`;
   const response = await fetch(endpoint, { method: "PUT" });
@@ -620,25 +752,35 @@ async function newPage(url) {
   return connect(target.webSocketDebuggerUrl);
 }
 
+// Chrome also runs built-in component extensions whose workers end in /background.js,
+// so match on the manifest name rather than the URL alone.
 async function waitForExtensionWorker() {
   const started = Date.now();
 
   while (Date.now() - started < START_TIMEOUT_MS) {
     const targets = await waitForJson(`http://127.0.0.1:${REMOTE_DEBUGGING_PORT}/json/list`);
-    const worker = targets.find((target) =>
+    const candidates = targets.filter((target) =>
       target.type === "service_worker" &&
       target.url.startsWith("chrome-extension://") &&
       target.url.endsWith("/background.js")
     );
 
-    if (worker) {
-      return worker;
+    for (const candidate of candidates) {
+      const worker = await connect(candidate.webSocketDebuggerUrl);
+      try {
+        const name = await worker.evaluate("chrome.runtime.getManifest().name");
+        if (name === EXTENSION_NAME) {
+          return candidate;
+        }
+      } catch {} finally {
+        worker.close();
+      }
     }
 
     await sleep(250);
   }
 
-  throw new Error("The extension service worker did not load. Use Edge, Chromium, Chrome for Testing, or set RSL_BROWSER_PATH.");
+  throw new Error(`The "${EXTENSION_NAME}" service worker did not load. Use Chromium or Chrome for Testing, or set RSL_BROWSER_PATH.`);
 }
 
 function connect(webSocketUrl) {
@@ -683,7 +825,7 @@ function connect(webSocketUrl) {
         evaluate(expression) {
           return this.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }).then((result) => {
             if (result.exceptionDetails) {
-              throw new Error(result.exceptionDetails.text || "Runtime.evaluate failed");
+              throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || "Runtime.evaluate failed");
             }
 
             return result.result.value;
@@ -711,6 +853,11 @@ function connect(webSocketUrl) {
           });
         },
         close() {
+          ws.close();
+        },
+        // Closing the socket leaves the tab running, and a stray Reddit tab re-locks every feed.
+        async closeTab() {
+          await this.send("Page.close").catch(() => {});
           ws.close();
         }
       });
