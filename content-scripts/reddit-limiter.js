@@ -1660,8 +1660,9 @@
 
   function getRouteInfo(pathname = window.location.pathname) {
     const path = pathname.replace(/\/+$/, "") || "/";
+    const sort = "(?:/(?:best|hot|new|top|rising|controversial))?";
 
-    if (path === "/" || path === "/home" || path === "/best") {
+    if (path === "/" || /^\/(?:home|best|hot|new|top|rising|controversial)$/i.test(path)) {
       return { type: "HOME", countable: true, key: "home", label: "Reddit home" };
     }
 
@@ -1681,7 +1682,7 @@
       return { type: "SEARCH", countable: true, key: "search", label: "Reddit search" };
     }
 
-    const subredditMatch = path.match(/^\/r\/([\w-]+)(?:\/(?:hot|new|top|rising|controversial))?$/i);
+    const subredditMatch = path.match(new RegExp(`^/r/([\\w-]+(?:\\+[\\w-]+)*)${sort}$`, "i"));
     if (subredditMatch) {
       const subreddit = subredditMatch[1].toLowerCase();
       return {
@@ -1689,6 +1690,18 @@
         countable: true,
         key: `subreddit:${subreddit}`,
         label: `r/${subreddit}`
+      };
+    }
+
+    const customFeedMatch = path.match(new RegExp(`^/(?:(?:user|u)/([\\w-]+)|(me))/m/([\\w-]+)${sort}$`, "i"));
+    if (customFeedMatch) {
+      const owner = (customFeedMatch[1] || customFeedMatch[2]).toLowerCase();
+      const feed = customFeedMatch[3].toLowerCase();
+      return {
+        type: "CUSTOM_FEED",
+        countable: true,
+        key: `multi:${owner}/${feed}`,
+        label: `m/${feed}`
       };
     }
 
