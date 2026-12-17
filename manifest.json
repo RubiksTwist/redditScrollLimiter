@@ -1,11 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Reddit Scroll Limiter",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Limit infinite Reddit scrolling with an adjustable viewed-post limit.",
   "permissions": [
-    "storage",
-    "tabs"
+    "storage"
   ],
   "background": {
     "service_worker": "background.js"

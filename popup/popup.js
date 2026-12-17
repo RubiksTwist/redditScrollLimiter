@@ -15,17 +15,25 @@ const DEFAULT_SETTINGS = {
   subredditAllowlist: [],
   subredditBlocklist: [],
   warningEnabled: true,
-  warningThresholdPercent: 80
+  warningThresholdPercent: 80,
+  breakLinkUrl: "",
+  breakLinkLabel: ""
 };
 const LOCAL_STATE_KEY = "redditScrollLimiterState";
 const MIN_LIMIT = 1;
 const MAX_LIMIT = 500;
 const DEBOUNCE_MS = 500;
+const SAVED_BADGE_MS = 2000;
+const RESET_CONFIRM_MS = 4000;
+const LIST_HINTS = {
+  all: "Used once you pick Only limit or Do not limit listed feeds.",
+  only_listed: "Only these feeds are limited.",
+  exclude_listed: "These feeds are never limited."
+};
 
 const limitInput = document.getElementById("postLimit");
 const limitSlider = document.getElementById("postLimitSlider");
 const postLimitPanel = document.getElementById("postLimitPanel");
-const valueDisplay = document.getElementById("valueDisplay");
 const enabledInput = document.getElementById("enabled");
 const limitModeSelect = document.getElementById("limitMode");
 const timeLimitField = document.getElementById("timeLimitField");
@@ -36,7 +44,9 @@ const pauseTimerField = document.getElementById("pauseTimerField");
 const pauseTimerInput = document.getElementById("pauseTimerWhenTabHidden");
 const subredditModeSelect = document.getElementById("subredditMode");
 const subredditListInput = document.getElementById("subredditList");
+const subredditListHint = document.getElementById("subredditListHint");
 const warningEnabledInput = document.getElementById("warningEnabled");
+const warningThresholdField = document.getElementById("warningThresholdField");
 const warningThresholdSelect = document.getElementById("warningThresholdPercent");
 const snoozeEnabledInput = document.getElementById("snoozeEnabled");
 const snoozeControls = document.getElementById("snoozeControls");
@@ -45,9 +55,16 @@ const snoozePostCountSelect = document.getElementById("snoozePostCount");
 const snoozeMinutesField = document.getElementById("snoozeMinutesField");
 const snoozeMinutesSelect = document.getElementById("snoozeMinutes");
 const snoozeLimitSelect = document.getElementById("snoozeLimitPerSession");
-const applyButton = document.getElementById("applyBtn");
+const breakLinkUrlInput = document.getElementById("breakLinkUrl");
+const breakLinkLabelInput = document.getElementById("breakLinkLabel");
+const breakLinkError = document.getElementById("breakLinkError");
+const snoozeSummary = document.getElementById("snoozeSummary");
+const feedRulesSummary = document.getElementById("feedRulesSummary");
+const warningSummary = document.getElementById("warningSummary");
+const breakLinkSummary = document.getElementById("breakLinkSummary");
 const resetButton = document.getElementById("resetBtn");
 const status = document.getElementById("status");
+const savedBadge = document.getElementById("savedBadge");
 const sessionStatusPanel = document.getElementById("sessionStatusPanel");
 const breakStatus = document.getElementById("breakStatus");
 const snoozeStatus = document.getElementById("snoozeStatus");
@@ -55,6 +72,9 @@ const snoozeStatus = document.getElementById("snoozeStatus");
 let saveTimer = 0;
 let statusTimer = 0;
 let countdownTimer = 0;
+let resetConfirmTimer = 0;
+// In "all" mode the one field shows one of the two stored lists: the one the user last had in view.
+let allModeListKey = "";
 let currentSettings = { ...DEFAULT_SETTINGS };
 let currentState = normalizeLocalState();
 
@@ -62,14 +82,14 @@ document.addEventListener("DOMContentLoaded", loadState);
 
 limitInput.addEventListener("input", () => {
   const value = clampLimit(limitInput.value);
-  syncLimitControls(value);
+  limitSlider.value = String(value);
   queueLimitSave(value);
 });
 
 limitInput.addEventListener("change", () => {
   const value = clampLimit(limitInput.value);
   syncLimitControls(value);
-  saveSyncSetting("postLimit", value, `Saved limit: ${value}`);
+  saveSyncSetting("postLimit", value, `Saved limit: ${value}`, limitInput);
 });
 
 limitSlider.addEventListener("input", () => {
@@ -79,85 +99,118 @@ limitSlider.addEventListener("input", () => {
 });
 
 enabledInput.addEventListener("change", () => {
-  saveSyncSetting("enabled", enabledInput.checked, enabledInput.checked ? "Limiter enabled" : "Limiter disabled");
+  saveSyncSetting("enabled", enabledInput.checked, enabledInput.checked ? "Limiter enabled" : "Limiter disabled", enabledInput);
 });
 
 limitModeSelect.addEventListener("change", () => {
   updateLimitModeVisibility(limitModeSelect.value);
-  saveSyncSetting("limitMode", limitModeSelect.value, `Limit mode saved: ${limitModeSelect.selectedOptions[0].textContent}`);
+  saveSyncSetting("limitMode", limitModeSelect.value, `Limit mode saved: ${limitModeSelect.selectedOptions[0].textContent}`, limitModeSelect);
 });
 
 timeLimitSelect.addEventListener("change", () => {
   const value = Number.parseInt(timeLimitSelect.value, 10);
-  saveSyncSetting("timeLimitMinutes", value, `Time limit saved: ${formatDuration(value)}`);
+  saveSyncSetting("timeLimitMinutes", value, `Time limit saved: ${formatDuration(value)}`, timeLimitSelect);
 });
 
 lockoutSelect.addEventListener("change", () => {
   const value = Number.parseInt(lockoutSelect.value, 10);
-  saveSyncSetting("lockoutMinutes", value, `Break length saved: ${formatDuration(value)}`);
+  saveSyncSetting("lockoutMinutes", value, `Break length saved: ${formatDuration(value)}`, lockoutSelect);
 });
 
 resetSelect.addEventListener("change", () => {
   const value = Number.parseInt(resetSelect.value, 10);
-  saveSyncSetting("resetAfterMinutes", value, value === 0 ? "Session reset disabled" : `Reset window saved: ${formatDuration(value)}`);
+  saveSyncSetting("resetAfterMinutes", value, value === 0 ? "Session reset disabled" : `Reset window saved: ${formatDuration(value)}`, resetSelect);
 });
 
 pauseTimerInput.addEventListener("change", () => {
   saveSyncSetting(
     "pauseTimerWhenTabHidden",
     pauseTimerInput.checked,
-    pauseTimerInput.checked ? "Timer pauses when hidden" : "Timer runs while hidden"
+    pauseTimerInput.checked ? "Timer pauses when hidden" : "Timer runs while hidden",
+    pauseTimerInput
   );
 });
 
 subredditModeSelect.addEventListener("change", () => {
-  saveSubredditRules();
+  saveSubredditRules(subredditModeSelect);
 });
 
 subredditListInput.addEventListener("change", () => {
-  saveSubredditRules();
+  saveSubredditRules(subredditListInput);
 });
 
 warningEnabledInput.addEventListener("change", () => {
+  warningThresholdField.hidden = !warningEnabledInput.checked;
   saveSyncSetting(
     "warningEnabled",
     warningEnabledInput.checked,
-    warningEnabledInput.checked ? "Warning enabled" : "Warning disabled"
+    warningEnabledInput.checked ? "Warning enabled" : "Warning disabled",
+    warningEnabledInput
   );
 });
 
 warningThresholdSelect.addEventListener("change", () => {
   const value = Number.parseInt(warningThresholdSelect.value, 10);
-  saveSyncSetting("warningThresholdPercent", value, `Warning threshold saved: ${value}%`);
+  saveSyncSetting("warningThresholdPercent", value, `Warning threshold saved: ${value}%`, warningThresholdSelect);
 });
 
 snoozeEnabledInput.addEventListener("change", () => {
   const enabled = snoozeEnabledInput.checked;
   updateLimitModeVisibility(limitModeSelect.value);
-  saveSyncSetting("snoozeEnabled", enabled, enabled ? "Snooze enabled" : "Snooze disabled");
+  saveSyncSetting("snoozeEnabled", enabled, enabled ? "Snooze enabled" : "Snooze disabled", snoozeEnabledInput);
 });
 
 snoozePostCountSelect.addEventListener("change", () => {
   const value = Number.parseInt(snoozePostCountSelect.value, 10);
-  saveSyncSetting("snoozePostCount", value, `Snooze amount saved: ${value} posts`);
+  saveSyncSetting("snoozePostCount", value, `Snooze amount saved: ${value} posts`, snoozePostCountSelect);
 });
 
 snoozeMinutesSelect.addEventListener("change", () => {
   const value = Number.parseInt(snoozeMinutesSelect.value, 10);
-  saveSyncSetting("snoozeMinutes", value, `Snooze amount saved: ${formatDuration(value)}`);
+  saveSyncSetting("snoozeMinutes", value, `Snooze amount saved: ${formatDuration(value)}`, snoozeMinutesSelect);
 });
 
 snoozeLimitSelect.addEventListener("change", () => {
   const value = Number.parseInt(snoozeLimitSelect.value, 10);
-  saveSyncSetting("snoozeLimitPerSession", value, `Snoozes saved: ${value} per session`);
+  saveSyncSetting("snoozeLimitPerSession", value, `Snoozes saved: ${value} per session`, snoozeLimitSelect);
 });
 
-applyButton.addEventListener("click", () => {
-  refreshRedditTabs();
+breakLinkUrlInput.addEventListener("input", () => {
+  setBreakLinkError("");
+});
+
+breakLinkUrlInput.addEventListener("change", () => {
+  const raw = breakLinkUrlInput.value.trim();
+  const url = raw ? parseHttpUrl(raw) : "";
+
+  if (url === null) {
+    setBreakLinkError("Enter a full web address starting with https:// or http://");
+    return;
+  }
+
+  setBreakLinkError("");
+  breakLinkUrlInput.value = url;
+  saveSyncSetting("breakLinkUrl", url, url ? "Break link saved" : "Break link removed", breakLinkUrlInput);
+});
+
+breakLinkLabelInput.addEventListener("change", () => {
+  const label = breakLinkLabelInput.value.trim();
+  breakLinkLabelInput.value = label;
+  saveSyncSetting("breakLinkLabel", label, "Break link name saved", breakLinkLabelInput);
 });
 
 resetButton.addEventListener("click", () => {
+  if (!resetButton.dataset.confirming) {
+    resetButton.dataset.confirming = "true";
+    resetButton.textContent = "Confirm reset";
+    clearTimeout(resetConfirmTimer);
+    resetConfirmTimer = setTimeout(() => setResetButtonLabel("Reset session"), RESET_CONFIRM_MS);
+    return;
+  }
+
   resetCurrentSession();
+  setResetButtonLabel("Session reset");
+  resetConfirmTimer = setTimeout(() => setResetButtonLabel("Reset session"), SAVED_BADGE_MS);
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -195,26 +248,52 @@ function syncSettingsControls(settings) {
   syncLimitControls(clampLimit(settings.postLimit));
   enabledInput.checked = settings.enabled !== false;
   limitModeSelect.value = settings.limitMode;
-  updateLimitModeVisibility(settings.limitMode);
   timeLimitSelect.value = String(settings.timeLimitMinutes);
   lockoutSelect.value = String(settings.lockoutMinutes);
   resetSelect.value = String(settings.resetAfterMinutes);
   pauseTimerInput.checked = settings.pauseTimerWhenTabHidden !== false;
   subredditModeSelect.value = settings.subredditMode;
   subredditListInput.value = getSubredditListForMode(settings).join(", ");
+  subredditListHint.textContent = LIST_HINTS[settings.subredditMode];
   warningEnabledInput.checked = settings.warningEnabled !== false;
+  warningThresholdField.hidden = !warningEnabledInput.checked;
   warningThresholdSelect.value = String(settings.warningThresholdPercent);
   snoozeEnabledInput.checked = settings.snoozeEnabled !== false;
   updateLimitModeVisibility(settings.limitMode);
   snoozePostCountSelect.value = String(settings.snoozePostCount);
   snoozeMinutesSelect.value = String(settings.snoozeMinutes);
   snoozeLimitSelect.value = String(settings.snoozeLimitPerSession);
+  if (breakLinkUrlInput.getAttribute("aria-invalid") !== "true") {
+    breakLinkUrlInput.value = settings.breakLinkUrl;
+  }
+  breakLinkLabelInput.value = settings.breakLinkLabel;
+  renderSummaries(settings);
+}
+
+function renderSummaries(settings) {
+  const snoozeAmount = settings.limitMode === "posts"
+    ? `${settings.snoozePostCount} posts`
+    : formatDuration(settings.snoozeMinutes);
+  snoozeSummary.textContent = settings.snoozeEnabled
+    ? `${snoozeAmount}, ${settings.snoozeLimitPerSession} per session`
+    : "Off";
+
+  const listedCount = getSubredditListForMode(settings).length;
+  feedRulesSummary.textContent = {
+    all: listedCount ? `All feeds (${listedCount} listed)` : "All feeds",
+    only_listed: `Only listed (${listedCount})`,
+    exclude_listed: `All except listed (${listedCount})`
+  }[settings.subredditMode];
+
+  warningSummary.textContent = settings.warningEnabled ? `At ${settings.warningThresholdPercent}%` : "Off";
+  breakLinkSummary.textContent = settings.breakLinkUrl
+    ? settings.breakLinkLabel || new URL(settings.breakLinkUrl).hostname.replace(/^www\./, "")
+    : "None";
 }
 
 function syncLimitControls(value) {
   limitInput.value = String(value);
   limitSlider.value = String(value);
-  valueDisplay.textContent = String(value);
 }
 
 function queueLimitSave(value) {
@@ -222,68 +301,66 @@ function queueLimitSave(value) {
 
   // Debounce storage writes so slider dragging stays smooth and storage I/O stays modest.
   saveTimer = setTimeout(() => {
-    saveSyncSetting("postLimit", value, `Saved limit: ${value}`);
+    saveSyncSetting("postLimit", value, `Saved limit: ${value}`, limitInput);
   }, DEBOUNCE_MS);
 }
 
-function saveSyncSetting(key, value, message) {
+function saveSyncSetting(key, value, message, source) {
   clearTimeout(saveTimer);
   currentSettings[key] = value;
   chrome.storage.sync.set({ [key]: value }, () => {
-    showStatus(message);
+    showStatus(message, source);
   });
 }
 
-function saveSubredditRules() {
+function saveSubredditRules(source) {
+  const previousMode = currentSettings.subredditMode;
   const mode = subredditModeSelect.value;
   const list = normalizeSubredditList(subredditListInput.value);
-  const updates = {
-    subredditMode: mode,
-    subredditAllowlist: mode === "only_listed" ? list : currentSettings.subredditAllowlist,
-    subredditBlocklist: mode === "exclude_listed" ? list : currentSettings.subredditBlocklist
-  };
 
-  if (mode === "all") {
-    updates.subredditAllowlist = currentSettings.subredditAllowlist;
-    updates.subredditBlocklist = currentSettings.subredditBlocklist;
+  if (mode === "all" && previousMode !== "all") {
+    allModeListKey = previousMode === "only_listed" ? "subredditAllowlist" : "subredditBlocklist";
   }
+
+  // The field's list goes to the list this mode reads; the other stored list is left alone.
+  const listKey = {
+    only_listed: "subredditAllowlist",
+    exclude_listed: "subredditBlocklist",
+    all: getAllModeListKey(currentSettings)
+  }[mode];
+  const updates = { subredditMode: mode, [listKey]: list };
 
   currentSettings = normalizeSettings({ ...currentSettings, ...updates });
   chrome.storage.sync.set(updates, () => {
     syncSettingsControls(currentSettings);
     renderReliableStatus();
-    showStatus("Feed rules saved");
+    showStatus("Feed rules saved", source);
   });
 }
 
-function refreshRedditTabs() {
-  const redditUrls = [
-    "https://reddit.com/*",
-    "https://www.reddit.com/*",
-    "https://old.reddit.com/*",
-    "https://new.reddit.com/*",
-    "https://sh.reddit.com/*"
-  ];
+function setResetButtonLabel(label) {
+  clearTimeout(resetConfirmTimer);
+  delete resetButton.dataset.confirming;
+  resetButton.textContent = label;
+}
 
-  chrome.tabs.query({ url: redditUrls }, (tabs) => {
-    if (chrome.runtime.lastError) {
-      showStatus("Could not refresh Reddit tabs");
-      return;
-    }
+function setBreakLinkError(message) {
+  breakLinkError.textContent = message;
+  breakLinkError.hidden = !message;
+  if (message) {
+    breakLinkUrlInput.setAttribute("aria-invalid", "true");
+  } else {
+    breakLinkUrlInput.removeAttribute("aria-invalid");
+  }
+}
 
-    if (!tabs.length) {
-      showStatus("No open Reddit tabs to refresh");
-      return;
-    }
-
-    for (const tab of tabs) {
-      if (tab.id) {
-        chrome.tabs.reload(tab.id);
-      }
-    }
-
-    showStatus(`Refreshed ${tabs.length} Reddit ${tabs.length === 1 ? "tab" : "tabs"}`);
-  });
+function parseHttpUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
 }
 
 function resetCurrentSession() {
@@ -337,12 +414,6 @@ function renderReliableStatus() {
   if (currentState.globalLockedUntil && currentState.globalLockedUntil > Date.now()) {
     breakStatus.hidden = false;
     breakStatus.textContent = `Break active until ${formatTime(currentState.globalLockedUntil)}`;
-  } else if (currentState.disabledUntil && currentState.disabledUntil > Date.now()) {
-    breakStatus.hidden = false;
-    breakStatus.textContent = `Disabled until ${formatTime(currentState.disabledUntil)}`;
-  } else if (currentState.disabledUntilSessionReset) {
-    breakStatus.hidden = false;
-    breakStatus.textContent = "Disabled until next session";
   } else {
     breakStatus.hidden = true;
     breakStatus.textContent = "";
@@ -423,7 +494,9 @@ function normalizeSettings(settings) {
     subredditAllowlist: normalizeSubredditList(settings.subredditAllowlist),
     subredditBlocklist: normalizeSubredditList(settings.subredditBlocklist),
     warningEnabled: settings.warningEnabled !== false,
-    warningThresholdPercent: clampNumber(settings.warningThresholdPercent, DEFAULT_SETTINGS.warningThresholdPercent, 1, 99)
+    warningThresholdPercent: clampNumber(settings.warningThresholdPercent, DEFAULT_SETTINGS.warningThresholdPercent, 1, 99),
+    breakLinkUrl: parseHttpUrl(String(settings.breakLinkUrl || "").trim()) || "",
+    breakLinkLabel: String(settings.breakLinkLabel || "").trim().slice(0, 40)
   };
 }
 
@@ -431,8 +504,7 @@ function normalizeLocalState(state = {}) {
   const normalized = state && typeof state === "object" ? state : {};
   return {
     globalLockedUntil: Number(normalized.globalLockedUntil) || null,
-    disabledUntil: Number(normalized.disabledUntil) || null,
-    disabledUntilSessionReset: normalized.disabledUntilSessionReset === true,
+    // resetCurrentSession still filters this list; drop it once that body stops reading it.
     disabledRouteKeys: Array.isArray(normalized.disabledRouteKeys) ? normalized.disabledRouteKeys.filter(Boolean) : [],
     lastKnownRoute: normalized.lastKnownRoute && typeof normalized.lastKnownRoute === "object"
       ? normalized.lastKnownRoute
@@ -452,7 +524,11 @@ function getSubredditListForMode(settings) {
     return settings.subredditBlocklist;
   }
 
-  return settings.subredditAllowlist.length > 0 ? settings.subredditAllowlist : settings.subredditBlocklist;
+  return settings[getAllModeListKey(settings)];
+}
+
+function getAllModeListKey(settings) {
+  return allModeListKey || (settings.subredditAllowlist.length > 0 ? "subredditAllowlist" : "subredditBlocklist");
 }
 
 function normalizeOption(value, allowedValues, fallback) {
@@ -501,12 +577,21 @@ function formatTime(timestamp) {
   });
 }
 
-function showStatus(message) {
+// Announce the save for screen readers, and show "Saved" in the heading of the section that changed.
+function showStatus(message, source) {
   clearTimeout(statusTimer);
   status.textContent = message;
-  status.classList.add("visible");
+
+  if (!source) {
+    return;
+  }
+
+  const section = source.closest("[data-section]");
+  const head = section.matches("[data-section-head]") ? section : section.querySelector("[data-section-head]");
+  head.append(savedBadge);
+  savedBadge.classList.add("visible");
 
   statusTimer = setTimeout(() => {
-    status.classList.remove("visible");
-  }, 1600);
+    savedBadge.classList.remove("visible");
+  }, SAVED_BADGE_MS);
 }
