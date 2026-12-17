@@ -290,20 +290,16 @@ function resetCurrentSession() {
   cleanupExpiredState();
 
   const now = Date.now();
-  const routeKey = currentState.lastKnownRoute?.key;
   currentState.globalLockedUntil = null;
+  currentState.disabledRouteKeys = [];
 
-  if (routeKey) {
+  for (const routeKey of Object.keys(currentState.routes)) {
     currentState.routes[routeKey] = createRouteSession(now);
-    currentState.disabledRouteKeys = currentState.disabledRouteKeys.filter((key) => key !== routeKey);
-  } else {
-    currentState.routes = {};
-    currentState.disabledRouteKeys = [];
   }
 
   chrome.storage.local.set({ [LOCAL_STATE_KEY]: currentState }, () => {
     renderReliableStatus();
-    showStatus(routeKey ? "Current feed session reset" : "All sessions reset");
+    showStatus("Session reset");
   });
 }
 
@@ -362,11 +358,6 @@ function renderReliableStatus() {
 
 function cleanupExpiredState() {
   let changed = false;
-
-  if (currentState.globalLockedUntil && currentState.globalLockedUntil <= Date.now()) {
-    currentState.globalLockedUntil = null;
-    changed = true;
-  }
 
   if (currentState.disabledUntil && currentState.disabledUntil <= Date.now()) {
     currentState.disabledUntil = null;

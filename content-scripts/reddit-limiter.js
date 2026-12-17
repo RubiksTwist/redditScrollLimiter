@@ -290,8 +290,38 @@
       }
 
       if (areaName === "local" && changes[LOCAL_STATE_KEY]) {
+        const previous = this.state;
         this.state = normalizeLocalState(changes[LOCAL_STATE_KEY].newValue);
+        this.syncCurrentRouteSession(previous.routes[this.currentRoute.key]);
+
+        if (previous.globalLockedUntil && !this.state.globalLockedUntil) {
+          this.clearBlockingUi();
+        }
+
         this.enforceStateIfNeeded();
+      }
+    }
+
+    // Another tab or the popup wrote the state. A newer stored session replaces this tab's count,
+    // the same session merges both counts, and an older or missing one keeps this tab's session.
+    syncCurrentRouteSession(mine) {
+      if (!this.enabled || !this.currentRoute.countable || !mine) {
+        return;
+      }
+
+      const key = this.currentRoute.key;
+      const stored = this.state.routes[key];
+      const storedStartedAt = Number(stored?.sessionStartedAt) || 0;
+      const mineStartedAt = Number(mine.sessionStartedAt) || 0;
+
+      if (storedStartedAt < mineStartedAt) {
+        this.state.routes[key] = mine;
+      } else if (storedStartedAt > mineStartedAt) {
+        this.restartRouteCount(normalizeRouteSession(stored).seenPostIds);
+      } else {
+        const seenPostIds = new Set([...normalizeRouteSession(stored).seenPostIds, ...this.seenPostIds]);
+        this.seenPostIds = seenPostIds;
+        this.state.routes[key] = { ...stored, seenPostIds: Array.from(seenPostIds), viewedPostCount: seenPostIds.size };
       }
     }
 
@@ -631,22 +661,26 @@
     reconcileGlobalLockout() {
       if (this.state.globalLockedUntil && this.state.globalLockedUntil <= Date.now()) {
         this.state.globalLockedUntil = null;
-        if (this.currentRoute.countable) {
-          this.resetCurrentRouteSession();
-        }
+        this.resetRouteSessions();
         this.clearBlockingUi();
         this.scheduleStateSave();
       }
     }
 
-    resetCurrentRouteSession() {
-      if (!this.currentRoute.countable) {
-        return;
+    resetRouteSessions() {
+      const now = Date.now();
+      for (const key of Object.keys(this.state.routes)) {
+        this.state.routes[key] = createRouteSession(now);
       }
 
-      const fresh = createRouteSession(Date.now());
-      this.state.routes[this.currentRoute.key] = fresh;
-      this.seenPostIds = new Set();
+      if (this.currentRoute.countable) {
+        this.state.routes[this.currentRoute.key] = createRouteSession(now);
+        this.restartRouteCount([]);
+      }
+    }
+
+    restartRouteCount(seenPostIds) {
+      this.seenPostIds = new Set(seenPostIds);
       this.observedPosts = new WeakSet();
       this.limitReachedY = 0;
 
