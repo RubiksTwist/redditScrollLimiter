@@ -16,7 +16,9 @@
     subredditAllowlist: [],
     subredditBlocklist: [],
     warningEnabled: true,
-    warningThresholdPercent: 80
+    warningThresholdPercent: 80,
+    breakLinkUrl: "",
+    breakLinkLabel: ""
   };
   const LOCAL_STATE_KEY = "redditScrollLimiterState";
   const MIN_LIMIT = 1;
@@ -27,24 +29,146 @@
     "[data-testid=\"post-container\"]",
     ".thing.link"
   ].join(",");
-  const MODERN_POST_SELECTOR = "shreddit-post, article[aria-label], [data-testid=\"post-container\"]";
   const OVERLAY_ID = "reddit-scroll-limiter-overlay";
-  const FEED_CARD_ID = "reddit-scroll-limiter-feed-card";
   const WARNING_ID = "reddit-scroll-limiter-warning";
   const ROUTE_POLL_MS = 500;
   const MUTATION_DEBOUNCE_MS = 150;
   const STATE_SAVE_DEBOUNCE_MS = 250;
-  const COUNTDOWN_REFRESH_MS = 30000;
+  const COUNTDOWN_REFRESH_MS = 1000;
   const ACTIVE_TIME_TICK_MS = 1000;
   const WARNING_DISMISS_MS = 5500;
-  const FEED_CARD_VALIDATE_MS = 1000;
-  const FEED_CARD_MAX_ANCHORS = 5;
-  const FEED_CARD_MAX_RECOVERY_FAILURES = 3;
-  const FEED_CARD_MIN_VIEWPORT_WIDTH = 700;
-  const FEED_CARD_MIN_WIDTH = 280;
   const VIEW_THRESHOLD = 0.5;
   const RETURN_ZONE_PX = 120;
   const DOWN_KEYS = new Set([" ", "Spacebar", "PageDown", "ArrowDown", "End"]);
+  const OVERLAY_CSS = `
+    :host {
+      all: initial !important;
+      position: fixed !important;
+      inset: 0 !important;
+      z-index: 2147483647 !important;
+      display: block !important;
+      --surface: #ffffff;
+      --text: #0f1a1c;
+      --muted: #576f76;
+      --border: #e5ebee;
+      --scrim: rgba(15, 26, 28, 0.6);
+      --secondary: #eaedef;
+      --secondary-hover: #dbe0e3;
+      --secondary-press: #ccd3d7;
+      --accent: #ff4500;
+      --accent-hover: #e03d00;
+      --accent-press: #c43500;
+    }
+    :host([data-theme="dark"]) {
+      --surface: #181c1f;
+      --text: #eef1f3;
+      --muted: #a4b2b8;
+      --border: #2a3236;
+      --scrim: rgba(0, 0, 0, 0.72);
+      --secondary: #2a3236;
+      --secondary-hover: #343f44;
+      --secondary-press: #3e4a50;
+    }
+    * { box-sizing: border-box; }
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--scrim);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 16px;
+      line-height: 1.4;
+    }
+    .dialog {
+      width: min(400px, 100%);
+      padding: 28px 24px 24px;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: var(--surface);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+      text-align: center;
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+    p { margin: 0; }
+    .message {
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.45;
+    }
+    .countdown {
+      margin: 20px 0 24px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .countdown[hidden] { display: none; }
+    .clock {
+      display: block;
+      margin-top: 2px;
+      color: var(--text);
+      font-size: 40px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.15;
+    }
+    .actions {
+      display: grid;
+      gap: 8px;
+    }
+    button {
+      appearance: none;
+      min-height: 44px;
+      margin: 0;
+      padding: 10px 16px;
+      border: 0;
+      border-radius: 999px;
+      background: var(--secondary);
+      color: var(--text);
+      font: inherit;
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.3;
+      cursor: pointer;
+      transition: background-color 120ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    button.primary {
+      background: var(--accent);
+      color: #ffffff;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      button:hover {
+        background: var(--secondary-hover);
+        transform: translateY(-1px);
+        transition-duration: 150ms;
+      }
+      button.primary:hover { background: var(--accent-hover); }
+    }
+    button:active {
+      background: var(--secondary-press);
+      transform: translateY(1px) scale(0.985);
+      transition-duration: 90ms;
+    }
+    button.primary:active { background: var(--accent-press); }
+    button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      button,
+      button:hover,
+      button:active {
+        transform: none;
+        transition: none;
+      }
+    }
+  `;
 
   class RedditScrollLimiter {
     constructor(settings, state) {
@@ -53,7 +177,6 @@
       this.enabled = false;
       this.blocked = false;
       this.lockSuppressedAboveLimit = false;
-      this.overlayHiddenByEscape = false;
       this.seenPostIds = new Set();
       this.observedPosts = new WeakSet();
       this.currentRoute = getRouteInfo();
@@ -70,12 +193,6 @@
       this.countdownTimer = 0;
       this.activeTimeTimer = 0;
       this.warningTimer = 0;
-      this.feedCardElement = null;
-      this.feedCardAnchors = [];
-      this.feedCardValidationTimer = 0;
-      this.feedCardVisibilityObserver = null;
-      this.feedCardRecoveryFailures = 0;
-      this.feedCardFallbackActive = false;
 
       this.handleStorageChange = this.handleStorageChange.bind(this);
       this.handlePopstate = this.handlePopstate.bind(this);
@@ -89,7 +206,6 @@
       this.handleIntersections = this.handleIntersections.bind(this);
       this.handleVisibilityChange = this.handleVisibilityChange.bind(this);
       this.handleActiveTimeTick = this.handleActiveTimeTick.bind(this);
-      this.handleFeedCardVisibility = this.handleFeedCardVisibility.bind(this);
     }
 
     init() {
@@ -129,7 +245,6 @@
       this.enabled = false;
       this.blocked = false;
       this.lockSuppressedAboveLimit = false;
-      this.overlayHiddenByEscape = false;
       this.seenPostIds.clear();
       this.observedPosts = new WeakSet();
       this.stopObservers();
@@ -137,7 +252,6 @@
       this.stopCountdown();
       this.stopActiveTimeTracking();
       this.removeWarning();
-      this.removeFeedCard();
       this.removeOverlay();
       document.documentElement.classList.remove("reddit-scroll-limiter-blocked");
       document.body.classList.remove("reddit-scroll-limiter-blocked");
@@ -149,14 +263,12 @@
       this.enabled = false;
       this.blocked = false;
       this.lockSuppressedAboveLimit = false;
-      this.overlayHiddenByEscape = false;
       this.seenPostIds.clear();
       this.observedPosts = new WeakSet();
       this.stopObservers();
       this.stopCountdown();
       this.stopActiveTimeTracking();
       this.removeWarning();
-      this.removeFeedCard();
       this.removeOverlay();
       document.documentElement.classList.remove("reddit-scroll-limiter-blocked");
       document.body.classList.remove("reddit-scroll-limiter-blocked");
@@ -303,14 +415,11 @@
       clearTimeout(this.mutationTimer);
       this.mutationTimer = setTimeout(() => {
         this.scanForPosts();
-        if (this.blocked) {
-          this.validateFeedCard();
-        }
       }, MUTATION_DEBOUNCE_MS);
     }
 
     scanForPosts() {
-      if (!this.enabled || !this.intersectionObserver || !this.currentRoute.countable || !this.isCurrentRouteLimited() || this.isTemporarilyDisabled()) {
+      if (!this.enabled || !this.intersectionObserver || !this.currentRoute.countable || !this.isCurrentRouteLimited()) {
         return;
       }
 
@@ -325,7 +434,7 @@
     }
 
     handleIntersections(entries) {
-      if (!this.enabled || this.blocked || !this.currentRoute.countable || !this.isCurrentRouteLimited() || this.isTemporarilyDisabled() || this.isSnoozed()) {
+      if (!this.enabled || this.blocked || !this.currentRoute.countable || !this.isCurrentRouteLimited() || this.isSnoozed()) {
         return;
       }
 
@@ -339,7 +448,6 @@
         const postId = getStablePostId(entry.target);
         if (postId && !this.seenPostIds.has(postId)) {
           this.seenPostIds.add(postId);
-          this.recordFeedCardAnchor(entry.target, postId);
           changed = true;
 
           if (this.seenPostIds.size >= this.getEffectivePostLimit()) {
@@ -372,11 +480,7 @@
         return;
       }
 
-      if (this.blocked && this.overlayHiddenByEscape) {
-        return;
-      }
-
-      if (!this.isCurrentRouteLimited() || this.isTemporarilyDisabled()) {
+      if (!this.isCurrentRouteLimited()) {
         this.clearBlockingUi();
         return;
       }
@@ -404,17 +508,13 @@
 
       this.removeWarning();
 
-      if (this.blocked && this.feedCardElement && document.contains(this.feedCardElement)) {
-        this.refreshFeedCard();
-        this.validateFeedCard();
-        this.startCountdown();
+      if (this.blocked && document.getElementById(OVERLAY_ID)) {
         return;
       }
 
       this.lastLockReason = reason;
       this.blocked = true;
       this.lockSuppressedAboveLimit = false;
-      this.overlayHiddenByEscape = false;
       this.stopActiveTimeTracking();
       document.documentElement.classList.add("reddit-scroll-limiter-blocked");
       document.body.classList.add("reddit-scroll-limiter-blocked");
@@ -425,9 +525,7 @@
     clearBlockingUi(suppressAboveLimit = false) {
       this.blocked = false;
       this.lockSuppressedAboveLimit = suppressAboveLimit && this.state.globalLockedUntil > Date.now();
-      this.overlayHiddenByEscape = false;
       this.stopCountdown();
-      this.removeFeedCard();
       this.removeOverlay();
       document.documentElement.classList.remove("reddit-scroll-limiter-blocked");
       document.body.classList.remove("reddit-scroll-limiter-blocked");
@@ -483,20 +581,15 @@
       const existing = this.getRouteSession();
       const expired = this.isRouteSessionExpired(existing);
       const session = expired ? createRouteSession(Date.now()) : normalizeRouteSession(existing);
-      if (expired) {
-        this.clearSessionDisableState();
-      }
 
       this.state.routes[this.currentRoute.key] = session;
       this.seenPostIds = new Set(session.seenPostIds);
       this.observedPosts = new WeakSet();
       this.blocked = false;
       this.lockSuppressedAboveLimit = false;
-      this.overlayHiddenByEscape = false;
       this.limitReachedY = 0;
       this.lastScrollY = window.scrollY;
       this.removeOverlay();
-      this.removeFeedCard();
       document.documentElement.classList.remove("reddit-scroll-limiter-blocked");
       document.body.classList.remove("reddit-scroll-limiter-blocked");
 
@@ -572,33 +665,6 @@
       }
 
       return true;
-    }
-
-    isTemporarilyDisabled() {
-      const now = Date.now();
-
-      if (this.state.disabledUntil && this.state.disabledUntil <= now) {
-        this.state.disabledUntil = null;
-        this.scheduleStateSave();
-      }
-
-      if (this.state.disabledUntil && this.state.disabledUntil > now) {
-        return true;
-      }
-
-      if (this.state.disabledUntilSessionReset) {
-        return true;
-      }
-
-      return this.currentRoute.countable && this.state.disabledRouteKeys.includes(this.currentRoute.key);
-    }
-
-    clearSessionDisableState() {
-      if (this.state.disabledUntilSessionReset || this.state.disabledRouteKeys.length > 0) {
-        this.state.disabledUntilSessionReset = false;
-        this.state.disabledRouteKeys = [];
-        this.scheduleStateSave();
-      }
     }
 
     persistLastKnownRoute() {
@@ -728,7 +794,6 @@
         this.enabled &&
         this.currentRoute.countable &&
         this.isCurrentRouteLimited() &&
-        !this.isTemporarilyDisabled() &&
         !this.blocked &&
         !(this.state.globalLockedUntil > Date.now()) &&
         (!this.settings.pauseTimerWhenTabHidden || document.visibilityState === "visible")
@@ -884,10 +949,6 @@
         return;
       }
 
-      if (this.blocked && this.overlayHiddenByEscape && currentScrollY > this.lastScrollY) {
-        this.restoreOverlayAfterEscape();
-      }
-
       if (this.blocked && currentScrollY < Math.max(0, this.limitReachedY - RETURN_ZONE_PX)) {
         this.clearBlockingUi(true);
       }
@@ -902,7 +963,7 @@
 
       event.preventDefault();
       event.stopPropagation();
-      this.restoreOverlayAfterEscape();
+      this.restoreSuppressedBlocker();
     }
 
     handleTouchStart(event) {
@@ -919,7 +980,7 @@
       if (this.blocked || fingerMovedUp) {
         event.preventDefault();
         event.stopPropagation();
-        this.restoreOverlayAfterEscape();
+        this.restoreSuppressedBlocker();
       }
     }
 
@@ -931,14 +992,18 @@
       if (this.blocked && event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        this.restoreOverlayAfterEscape();
+        return;
+      }
+
+      const path = event.composedPath();
+      if (isTextEntry(path[0]) || path.includes(document.getElementById(OVERLAY_ID))) {
         return;
       }
 
       if (DOWN_KEYS.has(event.key)) {
         event.preventDefault();
         event.stopPropagation();
-        this.restoreOverlayAfterEscape();
+        this.restoreSuppressedBlocker();
       }
     }
 
@@ -947,96 +1012,77 @@
     }
 
     showOverlay(reason) {
-      this.removeFeedCard({ clearAnchors: false, keepFallback: true });
-      const existing = document.getElementById(OVERLAY_ID);
-      if (existing) {
-        existing.remove();
-      }
+      this.removeOverlay();
 
-      const overlay = document.createElement("div");
-      overlay.id = OVERLAY_ID;
-      overlay.tabIndex = -1;
-      overlay.dataset.reason = reason;
+      // The dialog lives in a shadow root so Reddit's page CSS cannot restyle it.
+      const host = document.createElement("div");
+      host.id = OVERLAY_ID;
+      host.dataset.reason = reason;
+      host.dataset.theme = getPageTheme();
+      const root = host.attachShadow({ mode: "open" });
+
+      const style = document.createElement("style");
+      style.textContent = OVERLAY_CSS;
 
       const dialog = document.createElement("section");
-      dialog.className = "reddit-scroll-limiter-dialog";
+      dialog.className = "dialog";
       dialog.setAttribute("role", "dialog");
       dialog.setAttribute("aria-modal", "true");
-      dialog.setAttribute("aria-labelledby", "reddit-scroll-limiter-title");
+      dialog.setAttribute("aria-labelledby", "title");
+      dialog.setAttribute("aria-describedby", "message");
 
       const title = document.createElement("h2");
-      title.id = "reddit-scroll-limiter-title";
+      title.id = "title";
       title.textContent = "Time for a break";
 
       const message = document.createElement("p");
-      message.className = "reddit-scroll-limiter-message";
+      message.id = "message";
+      message.className = "message";
       message.textContent = this.getOverlayMessage();
 
       const countdown = document.createElement("p");
-      countdown.className = "reddit-scroll-limiter-countdown";
-      countdown.textContent = this.getCountdownText();
+      countdown.className = "countdown";
+      countdown.setAttribute("role", "timer");
       countdown.hidden = !this.settings.showCountdown;
-
-      const snoozeHelp = document.createElement("p");
-      snoozeHelp.className = "reddit-scroll-limiter-snooze-help";
-      snoozeHelp.textContent = this.getSnoozeHelpText();
-      snoozeHelp.hidden = !this.canSnooze();
+      const clock = document.createElement("strong");
+      clock.className = "clock";
+      countdown.append("Feeds reopen in ", clock);
 
       const actions = document.createElement("div");
-      actions.className = "reddit-scroll-limiter-actions";
+      actions.className = "actions";
 
-      const returnButton = document.createElement("button");
-      returnButton.type = "button";
-      returnButton.textContent = "Back to viewed posts";
-      returnButton.addEventListener("click", () => this.returnToViewedPosts());
+      const breakLinkButton = this.settings.breakLinkUrl
+        ? createButton(`Go to ${this.getBreakLinkName()}`, () => this.followBreakLink())
+        : null;
+      const returnButton = createButton("Return to viewed posts", () => this.returnToViewedPosts());
+      const primaryButton = breakLinkButton || returnButton;
+      primaryButton.classList.add("primary");
 
-      actions.append(returnButton);
-
+      actions.append(...[breakLinkButton, returnButton].filter(Boolean));
       if (this.canSnooze()) {
-        const snoozeButton = document.createElement("button");
-        snoozeButton.type = "button";
-        snoozeButton.textContent = this.getSnoozeButtonText();
-        snoozeButton.addEventListener("click", () => this.snooze());
-        actions.append(snoozeButton);
+        actions.append(createButton(this.getSnoozeButtonText(), () => this.snooze()));
       }
 
-      dialog.append(title, message, countdown, snoozeHelp, actions);
-      overlay.append(dialog);
-      document.documentElement.appendChild(overlay);
+      dialog.append(title, message, countdown, actions);
+      const backdrop = document.createElement("div");
+      backdrop.className = "backdrop";
+      backdrop.append(dialog);
+      root.append(style, backdrop);
+      document.documentElement.appendChild(host);
       this.refreshCountdown();
 
       requestAnimationFrame(() => {
-        returnButton.focus();
+        primaryButton.focus();
       });
     }
 
-    tryShowFeedCard(reason) {
-      if (!this.canUseFeedCard(reason)) {
-        return false;
-      }
+    getBreakLinkName() {
+      return this.settings.breakLinkLabel || new URL(this.settings.breakLinkUrl).hostname.replace(/^www\./, "");
+    }
 
-      const anchor = this.findRecoverableFeedCardAnchor();
-      if (!anchor) {
-        return false;
-      }
-
-      const card = this.createFeedCard(anchor.element, reason);
-      if (!card) {
-        return false;
-      }
-
-      this.removeOverlay();
-      this.removeFeedCard({ clearAnchors: false });
-      anchor.element.parentElement.insertBefore(card, anchor.element.nextSibling);
-      this.feedCardElement = card;
-      this.feedCardAnchors = [
-        anchor,
-        ...this.feedCardAnchors.filter((candidate) => candidate.id !== anchor.id)
-      ].slice(0, FEED_CARD_MAX_ANCHORS);
-      this.feedCardRecoveryFailures = 0;
-      this.feedCardFallbackActive = false;
-      this.startFeedCardLifecycle();
-      return true;
+    followBreakLink() {
+      this.persistStateNow();
+      window.location.assign(this.settings.breakLinkUrl);
     }
 
     returnToViewedPosts() {
@@ -1052,403 +1098,27 @@
       });
     }
 
-    getSnoozeHelpText() {
-      if (this.settings.limitMode === "posts") {
-        return `Need a little longer? You can snooze once for ${this.settings.snoozePostCount} more posts.`;
-      }
-
-      return `Need a little longer? You can snooze once for ${this.settings.snoozeMinutes} minutes.`;
-    }
-
     getSnoozeButtonText() {
       if (this.settings.limitMode === "posts") {
-        return `Snooze ${this.settings.snoozePostCount} posts`;
+        return `Allow ${this.settings.snoozePostCount} more posts`;
       }
 
-      return `Snooze ${this.settings.snoozeMinutes} minutes`;
-    }
-
-    canUseFeedCard(reason) {
-      if (this.feedCardFallbackActive) {
-        return false;
-      }
-
-      if (window.innerWidth < FEED_CARD_MIN_VIEWPORT_WIDTH) {
-        return false;
-      }
-
-      if (!this.currentRoute.countable) {
-        return false;
-      }
-
-      if (getRedditRoute() === "POST_DETAIL") {
-        return false;
-      }
-
-      if (isOldRedditHost()) {
-        return false;
-      }
-
-      if (!this.findRecoverableFeedCardAnchor()) {
-        return false;
-      }
-
-      return true;
-    }
-
-    createFeedCard(anchorPost, reason) {
-      if (!anchorPost || !anchorPost.parentElement || !document.contains(anchorPost) || !isModernFeedPost(anchorPost) || isPromotedPost(anchorPost)) {
-        return null;
-      }
-
-      const card = document.createElement("section");
-      card.id = FEED_CARD_ID;
-      card.className = "reddit-scroll-limiter-feed-card";
-      card.dataset.reason = reason;
-      card.dataset.anchorPostId = getStablePostId(anchorPost);
-      card.setAttribute("role", "region");
-      card.setAttribute("aria-labelledby", "reddit-scroll-limiter-feed-card-title");
-
-      if (!this.applyFeedCardOuterStyle(card, anchorPost)) {
-        return null;
-      }
-
-      const title = document.createElement("h2");
-      title.id = "reddit-scroll-limiter-feed-card-title";
-      title.textContent = "Time for a break";
-
-      const message = document.createElement("p");
-      message.className = "reddit-scroll-limiter-feed-card-message";
-      message.textContent = this.getOverlayMessage();
-
-      const countdown = document.createElement("p");
-      countdown.className = "reddit-scroll-limiter-feed-card-countdown";
-      countdown.textContent = this.getCountdownText();
-      countdown.hidden = !this.settings.showCountdown || !countdown.textContent;
-
-      const actions = document.createElement("div");
-      actions.className = "reddit-scroll-limiter-feed-card-actions";
-
-      const returnButton = document.createElement("button");
-      returnButton.type = "button";
-      returnButton.textContent = "Back to viewed posts";
-      returnButton.addEventListener("click", () => this.returnToViewedPosts());
-      actions.append(returnButton);
-
-      if (this.canSnooze()) {
-        const snoozeButton = document.createElement("button");
-        snoozeButton.type = "button";
-        snoozeButton.textContent = this.getSnoozeButtonText();
-        snoozeButton.addEventListener("click", () => this.snooze());
-        actions.append(snoozeButton);
-      }
-
-      const inner = document.createElement("div");
-      inner.className = "reddit-scroll-limiter-feed-card-inner";
-      inner.append(title, message, countdown, actions);
-      card.append(inner);
-      return card;
-    }
-
-    applyFeedCardOuterStyle(card, anchorPost) {
-      const rect = anchorPost.getBoundingClientRect();
-      if (rect.width < FEED_CARD_MIN_WIDTH || rect.width > window.innerWidth) {
-        return false;
-      }
-
-      const computed = window.getComputedStyle(anchorPost);
-      card.style.width = `${Math.round(rect.width)}px`;
-      this.applyFeedCardTheme(card, anchorPost);
-
-      if (computed.marginLeft && computed.marginLeft !== "0px") {
-        card.style.marginLeft = computed.marginLeft;
-      }
-      if (computed.marginRight && computed.marginRight !== "0px") {
-        card.style.marginRight = computed.marginRight;
-      }
-
-      const marginTop = parseCssPixels(computed.marginTop);
-      const marginBottom = parseCssPixels(computed.marginBottom);
-      card.style.marginTop = `${Math.max(8, Math.min(24, marginTop || 12))}px`;
-      card.style.marginBottom = `${Math.max(12, Math.min(28, marginBottom || 16))}px`;
-      return true;
-    }
-
-    applyFeedCardTheme(card, anchorPost) {
-      const surfaceColor = getElementSurfaceColor(anchorPost);
-      const darkMode = isDarkColor(surfaceColor);
-      const theme = darkMode
-        ? {
-            bg: "#0b1416",
-            border: "#263538",
-            title: "#eef3f5",
-            muted: "#8ba2ad",
-            accent: "#ff9c73",
-            buttonBg: "#223237",
-            buttonBorder: "#223237",
-            buttonHover: "#2d3d42",
-            buttonText: "#eef3f5",
-            focus: "#629fff"
-          }
-        : {
-            bg: "#ffffff",
-            border: "#edeff1",
-            title: "#0f1a1c",
-            muted: "#576f76",
-            accent: "#d93900",
-            buttonBg: "#eef3f5",
-            buttonBorder: "#eef3f5",
-            buttonHover: "#e5ebee",
-            buttonText: "#0f1a1c",
-            focus: "#0045ac"
-          };
-
-      card.dataset.redditTheme = darkMode ? "dark" : "light";
-      card.style.setProperty("--rsl-feed-bg", theme.bg);
-      card.style.setProperty("--rsl-feed-border", theme.border);
-      card.style.setProperty("--rsl-feed-title", theme.title);
-      card.style.setProperty("--rsl-feed-muted", theme.muted);
-      card.style.setProperty("--rsl-feed-accent", theme.accent);
-      card.style.setProperty("--rsl-feed-button-bg", theme.buttonBg);
-      card.style.setProperty("--rsl-feed-button-border", theme.buttonBorder);
-      card.style.setProperty("--rsl-feed-button-hover", theme.buttonHover);
-      card.style.setProperty("--rsl-feed-button-text", theme.buttonText);
-      card.style.setProperty("--rsl-feed-focus", theme.focus);
-    }
-
-    recordFeedCardAnchor(postElement, postId = getStablePostId(postElement)) {
-      if (!postId || !isModernFeedPost(postElement) || isPromotedPost(postElement)) {
-        return;
-      }
-
-      this.feedCardAnchors = [
-        { id: postId, element: postElement },
-        ...this.feedCardAnchors.filter((anchor) => anchor.id !== postId)
-      ].slice(0, FEED_CARD_MAX_ANCHORS);
-    }
-
-    findRecoverableFeedCardAnchor() {
-      const bufferedAnchor = this.feedCardAnchors.find((anchor) =>
-        anchor &&
-        anchor.element &&
-        document.contains(anchor.element) &&
-        isModernFeedPost(anchor.element) &&
-        !isPromotedPost(anchor.element)
-      );
-
-      if (bufferedAnchor) {
-        return bufferedAnchor;
-      }
-
-      return this.findVisibleModernFeedCardAnchor();
-    }
-
-    findVisibleModernFeedCardAnchor() {
-      const candidates = Array.from(document.querySelectorAll(MODERN_POST_SELECTOR))
-        .filter((post) => isModernFeedPost(post) && !isPromotedPost(post))
-        .map((post) => ({
-          id: getStablePostId(post),
-          element: post,
-          rect: post.getBoundingClientRect()
-        }))
-        .filter((candidate) =>
-          candidate.id &&
-          candidate.rect.width >= FEED_CARD_MIN_WIDTH &&
-          candidate.rect.bottom > 0 &&
-          candidate.rect.top < window.innerHeight
-        )
-        .sort((a, b) => b.rect.bottom - a.rect.bottom);
-
-      const anchor = candidates[0];
-      if (!anchor) {
-        return null;
-      }
-
-      const savedAnchor = { id: anchor.id, element: anchor.element };
-      this.feedCardAnchors = [
-        savedAnchor,
-        ...this.feedCardAnchors.filter((candidate) => candidate.id !== savedAnchor.id)
-      ].slice(0, FEED_CARD_MAX_ANCHORS);
-      return savedAnchor;
-    }
-
-    getCurrentFeedCardAnchor() {
-      if (!this.feedCardElement) {
-        return null;
-      }
-
-      const anchorId = this.feedCardElement.dataset.anchorPostId;
-      return this.feedCardAnchors.find((anchor) =>
-        anchor.id === anchorId &&
-        anchor.element &&
-        document.contains(anchor.element) &&
-        isModernFeedPost(anchor.element) &&
-        !isPromotedPost(anchor.element)
-      ) || null;
-    }
-
-    startFeedCardLifecycle() {
-      this.stopFeedCardLifecycle();
-
-      this.feedCardValidationTimer = setInterval(() => {
-        if (this.blocked) {
-          this.validateFeedCard();
-        } else {
-          this.removeFeedCard({ clearAnchors: false });
-        }
-      }, FEED_CARD_VALIDATE_MS);
-
-      if (this.feedCardElement && "IntersectionObserver" in window) {
-        this.feedCardVisibilityObserver = new IntersectionObserver(this.handleFeedCardVisibility, {
-          threshold: [0]
-        });
-        this.feedCardVisibilityObserver.observe(this.feedCardElement);
-      }
-    }
-
-    stopFeedCardLifecycle() {
-      if (this.feedCardValidationTimer) {
-        clearInterval(this.feedCardValidationTimer);
-        this.feedCardValidationTimer = 0;
-      }
-
-      if (this.feedCardVisibilityObserver) {
-        this.feedCardVisibilityObserver.disconnect();
-        this.feedCardVisibilityObserver = null;
-      }
-    }
-
-    handleFeedCardVisibility(entries) {
-      if (!this.blocked) {
-        return;
-      }
-
-      for (const entry of entries) {
-        if (entry.target === this.feedCardElement && !entry.isIntersecting && window.scrollY < this.limitReachedY) {
-          this.removeFeedCard({ clearAnchors: false });
-        }
-      }
-    }
-
-    validateFeedCard() {
-      if (!this.blocked || !this.feedCardElement) {
-        return false;
-      }
-
-      if (!document.contains(this.feedCardElement)) {
-        return this.recoverFeedCardOrFallback();
-      }
-
-      const anchor = this.getCurrentFeedCardAnchor();
-      if (!anchor || !document.contains(anchor.element)) {
-        return this.recoverFeedCardOrFallback();
-      }
-
-      if (this.feedCardElement.previousElementSibling !== anchor.element) {
-        return this.reanchorFeedCard(anchor);
-      }
-
-      this.feedCardRecoveryFailures = 0;
-      return true;
-    }
-
-    recoverFeedCardOrFallback() {
-      const anchor = this.findRecoverableFeedCardAnchor();
-      if (anchor && this.reanchorFeedCard(anchor)) {
-        return true;
-      }
-
-      this.feedCardRecoveryFailures += 1;
-      if (this.feedCardRecoveryFailures >= FEED_CARD_MAX_RECOVERY_FAILURES) {
-        this.feedCardFallbackActive = true;
-        this.removeFeedCard({ clearAnchors: false, keepFallback: true });
-        this.showOverlay(this.lastLockReason || "lockout");
-      }
-
-      return false;
-    }
-
-    reanchorFeedCard(anchor) {
-      if (!anchor || !anchor.element || !document.contains(anchor.element)) {
-        return false;
-      }
-
-      const card = this.createFeedCard(anchor.element, this.lastLockReason || "lockout");
-      if (!card) {
-        return false;
-      }
-
-      this.removeFeedCard({ clearAnchors: false });
-      anchor.element.parentElement.insertBefore(card, anchor.element.nextSibling);
-      this.feedCardElement = card;
-      this.feedCardAnchors = [
-        anchor,
-        ...this.feedCardAnchors.filter((candidate) => candidate.id !== anchor.id)
-      ].slice(0, FEED_CARD_MAX_ANCHORS);
-      this.feedCardRecoveryFailures = 0;
-      this.startFeedCardLifecycle();
-      return true;
-    }
-
-    refreshFeedCard() {
-      const card = this.feedCardElement;
-      if (!card || !document.contains(card)) {
-        return;
-      }
-
-      const message = card.querySelector(".reddit-scroll-limiter-feed-card-message");
-      if (message) {
-        message.textContent = this.getOverlayMessage();
-      }
-
-      const countdown = card.querySelector(".reddit-scroll-limiter-feed-card-countdown");
-      if (countdown) {
-        countdown.textContent = this.getCountdownText();
-        countdown.hidden = !this.settings.showCountdown || !countdown.textContent;
-      }
-    }
-
-    removeFeedCard(options = {}) {
-      const clearAnchors = options.clearAnchors !== false;
-      const keepFallback = options.keepFallback === true;
-
-      this.stopFeedCardLifecycle();
-      const card = this.feedCardElement || document.getElementById(FEED_CARD_ID);
-      if (card) {
-        card.remove();
-      }
-
-      this.feedCardElement = null;
-      if (clearAnchors) {
-        this.feedCardAnchors = [];
-      }
-      if (!keepFallback) {
-        this.feedCardFallbackActive = false;
-      }
+      return `Allow ${formatMinutes(this.settings.snoozeMinutes * 60000)} more`;
     }
 
     getOverlayMessage() {
-      const minutes = formatMinutes(this.getRemainingLockoutMs());
       const session = normalizeRouteSession(this.getRouteSession());
 
       if (this.lastLockReason === "timeLimit") {
-        return `You have been scrolling for ${formatMinutes(session.activeSeconds * 1000)}. Come back in ${minutes}.`;
+        return `You've been scrolling for ${formatMinutes(session.activeSeconds * 1000)}.`;
       }
 
       if (this.seenPostIds.size === 0) {
-        return `Reddit scrolling is paused. Come back in ${minutes}.`;
+        return "Your Reddit break has started.";
       }
 
       const displayedCount = Math.min(this.seenPostIds.size, this.getEffectivePostLimit(session));
-      return `You have scrolled through ${displayedCount} posts. Come back in ${minutes}.`;
-    }
-
-    getCountdownText() {
-      if (!this.state.globalLockedUntil || this.state.globalLockedUntil <= Date.now()) {
-        return "";
-      }
-
-      return `Reddit scrolling is paused until ${formatTime(this.state.globalLockedUntil)}.`;
+      return `You've scrolled through ${displayedCount} posts.`;
     }
 
     getRemainingLockoutMs() {
@@ -1461,47 +1131,18 @@
 
     refreshCountdown() {
       this.reconcileGlobalLockout();
-      this.refreshFeedCard();
 
-      const overlay = document.getElementById(OVERLAY_ID);
-      if (!overlay) {
-        return;
-      }
-
-      const message = overlay.querySelector(".reddit-scroll-limiter-message");
-      if (message) {
-        message.textContent = this.getOverlayMessage();
-      }
-
-      const countdown = overlay.querySelector(".reddit-scroll-limiter-countdown");
-      if (countdown) {
-        countdown.textContent = this.getCountdownText();
-        countdown.hidden = !this.settings.showCountdown || !countdown.textContent;
+      const clock = document.getElementById(OVERLAY_ID)?.shadowRoot.querySelector(".clock");
+      if (clock) {
+        clock.textContent = formatClock(this.getRemainingLockoutMs());
       }
     }
 
-    hideOverlayText() {
-      const overlay = document.getElementById(OVERLAY_ID);
-      if (overlay) {
-        overlay.hidden = true;
-      }
-      this.overlayHiddenByEscape = true;
-    }
-
-    restoreOverlayAfterEscape() {
+    restoreSuppressedBlocker() {
       if (this.isLockSuppressedAboveLimit()) {
         this.lockSuppressedAboveLimit = false;
         this.showBlocker("restored");
-        return;
       }
-
-      if (!this.overlayHiddenByEscape) {
-        return;
-      }
-
-      this.overlayHiddenByEscape = false;
-      this.lockSuppressedAboveLimit = false;
-      this.showOverlay("restored");
     }
 
     removeOverlay() {
@@ -1550,8 +1191,19 @@
       subredditAllowlist: normalizeSubredditList(settings.subredditAllowlist),
       subredditBlocklist: normalizeSubredditList(settings.subredditBlocklist),
       warningEnabled: settings.warningEnabled !== false,
-      warningThresholdPercent: clampNumber(settings.warningThresholdPercent, DEFAULT_SETTINGS.warningThresholdPercent, 1, 99)
+      warningThresholdPercent: clampNumber(settings.warningThresholdPercent, DEFAULT_SETTINGS.warningThresholdPercent, 1, 99),
+      breakLinkUrl: parseBreakLinkUrl(settings.breakLinkUrl),
+      breakLinkLabel: String(settings.breakLinkLabel || "").trim().slice(0, 40)
     };
+  }
+
+  function parseBreakLinkUrl(value) {
+    try {
+      const url = new URL(String(value || "").trim());
+      return url.protocol === "http:" || url.protocol === "https:" ? url.href : "";
+    } catch {
+      return "";
+    }
   }
 
   function normalizeOption(value, allowedValues, fallback) {
@@ -1581,9 +1233,6 @@
     const normalized = state && typeof state === "object" ? state : {};
     return {
       globalLockedUntil: Number(normalized.globalLockedUntil) || null,
-      disabledUntil: Number(normalized.disabledUntil) || null,
-      disabledUntilSessionReset: normalized.disabledUntilSessionReset === true,
-      disabledRouteKeys: Array.isArray(normalized.disabledRouteKeys) ? normalized.disabledRouteKeys.filter(Boolean) : [],
       lastKnownRoute: normalized.lastKnownRoute && typeof normalized.lastKnownRoute === "object"
         ? normalized.lastKnownRoute
         : null,
@@ -1665,10 +1314,6 @@
     return getRouteInfo(pathname).type;
   }
 
-  function getRouteRuleName(route) {
-    return getRouteRuleNames(route)[0] || route.key;
-  }
-
   function getRouteRuleNames(route) {
     if (route.key === "home") {
       return ["home", "frontpage", "front-page", "front page"];
@@ -1692,61 +1337,6 @@
     }
 
     return [route.key];
-  }
-
-  function isModernFeedPost(postElement) {
-    return Boolean(
-      postElement &&
-      postElement.isConnected &&
-      postElement.matches(MODERN_POST_SELECTOR) &&
-      !postElement.matches(".thing.link") &&
-      getRedditRoute() !== "POST_DETAIL" &&
-      isLikelyFeedPost(postElement)
-    );
-  }
-
-  function isOldRedditHost() {
-    return window.location.hostname.toLowerCase().startsWith("old.");
-  }
-
-  function isPromotedPost(postElement) {
-    if (!postElement) {
-      return false;
-    }
-
-    if (postElement.matches(".promoted") || postElement.getAttribute("data-promoted") === "true") {
-      return true;
-    }
-
-    for (const attribute of postElement.attributes || []) {
-      if (isPromotedToken(attribute.name) || isPromotedToken(attribute.value)) {
-        return true;
-      }
-    }
-
-    if (postElement.querySelector("[data-promoted='true']")) {
-      return true;
-    }
-
-    for (const node of postElement.querySelectorAll("[data-testid], [aria-label], [class], [id]")) {
-      for (const attribute of node.attributes || []) {
-        if (isPromotedToken(attribute.name) || isPromotedToken(attribute.value)) {
-          return true;
-        }
-      }
-    }
-
-    const text = (postElement.innerText || postElement.textContent || "").replace(/\s+/g, " ").trim();
-    return /(^|\s)(Promoted|Sponsored)(\s|$)/.test(text);
-  }
-
-  function isPromotedToken(value) {
-    return /(^|[-_:\s])(promoted|sponsored)([-_:\s]|$)/i.test(String(value || ""));
-  }
-
-  function parseCssPixels(value) {
-    const parsed = Number.parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : 0;
   }
 
   function getElementSurfaceColor(element) {
@@ -1890,10 +1480,30 @@
     return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
   }
 
-  function formatTime(timestamp) {
-    return new Date(timestamp).toLocaleTimeString([], {
-      hour: "numeric",
-      minute: "2-digit"
-    });
+  function formatClock(ms) {
+    const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = String(totalSeconds % 60).padStart(2, "0");
+    return hours > 0
+      ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}`
+      : `${minutes}:${seconds}`;
+  }
+
+  function createButton(label, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  function isTextEntry(node) {
+    return node instanceof Element && (node.matches("input, textarea") || node.isContentEditable);
+  }
+
+  function getPageTheme() {
+    const probe = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2) || document.body;
+    return isDarkColor(getElementSurfaceColor(probe)) ? "dark" : "light";
   }
 })();
