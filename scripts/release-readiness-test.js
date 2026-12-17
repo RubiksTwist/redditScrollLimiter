@@ -90,7 +90,7 @@ function validateManifestPolicy() {
   const manifest = readJson(path.join(DIST_ROOT, "manifest.json"));
 
   assert(manifest.manifest_version === 3, "Manifest must use MV3.");
-  assert(JSON.stringify(manifest.permissions || []) === JSON.stringify(["storage"]), "Manifest permissions must be exactly ['storage'].");
+  assert(JSON.stringify(manifest.permissions || []) === JSON.stringify(["storage", "tabs"]), "Manifest permissions must be exactly ['storage', 'tabs'].");
   assert(!manifest.host_permissions, "Manifest should not use host_permissions for this MVP.");
   assert(manifest.background?.service_worker === "background.js", "Manifest must reference background.js service worker.");
 

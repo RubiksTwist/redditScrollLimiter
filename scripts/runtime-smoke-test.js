@@ -36,7 +36,7 @@ async function main() {
       checks: [
         "extension service worker loaded",
         "content script initialized on www.reddit.com",
-        "feed include/exclude route rules matched popular, home, and specific subreddits",
+        "feed include/exclude route rules matched popular, home, specific subreddits, and active lockouts",
         "settings and local route state round-tripped",
         "popup loaded without inline-script CSP failure"
       ]
@@ -125,6 +125,53 @@ function testRouteRuleMatching() {
     subredditMode: "exclude_listed",
     subredditBlocklist: ["technology"]
   }) === true, "Excluded technology should still limit /popular.");
+
+  const enforceLockout = (pathname, settings) => {
+    const limiter = new RedditScrollLimiter(settings, {
+      globalLockedUntil: Date.now() + 30 * 60000
+    });
+    limiter.currentRoute = getRouteInfo(pathname);
+    limiter.enabled = true;
+    limiter.blocked = true;
+
+    let cleared = false;
+    let blocked = false;
+    limiter.clearBlockingUi = () => {
+      cleared = true;
+      limiter.blocked = false;
+    };
+    limiter.showBlocker = () => {
+      blocked = true;
+    };
+    limiter.reconcileGlobalLockout = () => {};
+
+    limiter.enforceStateIfNeeded();
+    return { cleared, blocked };
+  };
+
+  const excludedLockout = enforceLockout("/r/technology", {
+    subredditMode: "exclude_listed",
+    subredditBlocklist: ["technology"]
+  });
+  assert(excludedLockout.cleared === true, "Excluded subreddit should clear blocker UI during an active lockout.");
+  assert(excludedLockout.blocked === false, "Excluded subreddit should not show blocker during an active lockout.");
+
+  const limitedLockout = enforceLockout("/r/technology", {
+    subredditMode: "only_listed",
+    subredditAllowlist: ["technology"]
+  });
+  assert(limitedLockout.cleared === false, "Listed-only subreddit should keep lockout enforcement.");
+  assert(limitedLockout.blocked === true, "Listed-only subreddit should show blocker during an active lockout.");
+
+  const excludedStart = new RedditScrollLimiter({
+    subredditMode: "exclude_listed",
+    subredditBlocklist: ["technology"]
+  }, {
+    globalLockedUntil: Date.now() + 30 * 60000
+  });
+  excludedStart.currentRoute = getRouteInfo("/r/technology");
+  excludedStart.start();
+  assert(excludedStart.enabled === false, "Excluded subreddit should not start limiter solely because a global lockout is active.");
 }
 
 function resolveBrowserPath() {

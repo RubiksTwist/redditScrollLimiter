@@ -105,7 +105,7 @@
       this.startRoutePolling();
       this.reconcileGlobalLockout();
 
-      if (this.settings.enabled && this.currentRoute.countable && (this.isCurrentRouteLimited() || this.state.globalLockedUntil > Date.now())) {
+      if (this.settings.enabled && this.currentRoute.countable && this.isCurrentRouteLimited()) {
         this.start();
       } else {
         this.persistLastKnownRoute();
@@ -113,7 +113,7 @@
     }
 
     start() {
-      if (this.enabled || !this.currentRoute.countable || (!this.isCurrentRouteLimited() && !(this.state.globalLockedUntil > Date.now()))) {
+      if (this.enabled || !this.currentRoute.countable || !this.isCurrentRouteLimited()) {
         return;
       }
 
@@ -376,13 +376,13 @@
         return;
       }
 
-      if (this.state.globalLockedUntil > Date.now()) {
-        this.showBlocker("lockout");
+      if (!this.isCurrentRouteLimited() || this.isTemporarilyDisabled()) {
+        this.clearBlockingUi();
         return;
       }
 
-      if (!this.isCurrentRouteLimited() || this.isTemporarilyDisabled()) {
-        this.clearBlockingUi();
+      if (this.state.globalLockedUntil > Date.now()) {
+        this.showBlocker("lockout");
         return;
       }
 
@@ -457,7 +457,7 @@
         return;
       }
 
-      if (this.currentRoute.countable && (this.isCurrentRouteLimited() || this.state.globalLockedUntil > Date.now())) {
+      if (this.currentRoute.countable && this.isCurrentRouteLimited()) {
         if (!this.enabled) {
           this.start();
         } else {

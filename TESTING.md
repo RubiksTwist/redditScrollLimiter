@@ -42,7 +42,7 @@ This rebuilds `dist/`, validates the packaged extension, then runs live Reddit v
 
 - `dist/` excludes tests, artifacts, docs, and package metadata
 - packaged JS has no debug/test residue such as `__redditScrollLimiter`
-- manifest permissions are limited to `storage`
+- manifest permissions are limited to `storage` and `tabs`
 - no remote scripts, styles, analytics endpoints, or broad host permissions are present
 - icon files match the manifest dimensions
 - `PRIVACY.md` documents local-only `chrome.storage.sync` settings
