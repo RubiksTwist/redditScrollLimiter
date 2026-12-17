@@ -80,6 +80,7 @@ function testRouteRuleMatching() {
     },
     console,
     Date,
+    URL,
     IntersectionObserver: function IntersectionObserver() {},
     MutationObserver: function MutationObserver() {}
   };
@@ -128,6 +129,33 @@ function testRouteRuleMatching() {
     subredditMode: "exclude_listed",
     subredditBlocklist: ["technology"]
   }) === true, "Excluded technology should still limit /popular.");
+  assert(isLimited("/r/pics+aww", {
+    subredditMode: "only_listed",
+    subredditAllowlist: ["pics"]
+  }) === true, "Only-listed pics should limit the r/pics+aww multireddit.");
+  assert(isLimited("/r/pics+aww", {
+    subredditMode: "exclude_listed",
+    subredditBlocklist: ["pics"]
+  }) === true, "Excluding only pics should still limit r/pics+aww, which also shows aww.");
+  assert(isLimited("/r/pics+aww", {
+    subredditMode: "exclude_listed",
+    subredditBlocklist: ["pics", "aww"]
+  }) === false, "Excluding every subreddit in r/pics+aww should leave it unlimited.");
+
+  const linkLimiter = new RedditScrollLimiter({}, {});
+  linkLimiter.currentRoute = getRouteInfo("/popular");
+  linkLimiter.enabled = true;
+  linkLimiter.startRoutePolling = () => {};
+  linkLimiter.reconcileGlobalLockout = () => {};
+  linkLimiter.cancelSnoozeIfDisabled = () => {};
+  linkLimiter.restartActiveTimeTracking = () => {};
+  linkLimiter.enforceStateIfNeeded = () => {};
+  linkLimiter.handleStorageChange({
+    breakLinkUrl: { newValue: "https://example.org/list" },
+    breakLinkLabel: { newValue: "my list" }
+  }, "sync");
+  assert(linkLimiter.settings.breakLinkUrl === "https://example.org/list" && linkLimiter.settings.breakLinkLabel === "my list",
+    "A break link saved in the popup should reach an open tab without a reload.");
 
   const enforceLockout = (pathname, settings) => {
     const limiter = new RedditScrollLimiter(settings, {
@@ -281,6 +309,10 @@ function testSessionLifecycle() {
         if (current === this) return true;
       }
       return false;
+    }
+    attachShadow() {
+      this.shadowRoot = new FakeElement("#shadow-root");
+      return this.shadowRoot;
     }
     querySelector() { return null; }
     querySelectorAll() { return []; }

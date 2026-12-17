@@ -55,9 +55,9 @@
       --secondary: #eaedef;
       --secondary-hover: #dbe0e3;
       --secondary-press: #ccd3d7;
-      --accent: #ff4500;
-      --accent-hover: #e03d00;
-      --accent-press: #c43500;
+      --accent: #d93a00;
+      --accent-hover: #c43500;
+      --accent-press: #b83100;
     }
     :host([data-theme="dark"]) {
       --surface: #181c1f;
@@ -356,26 +356,12 @@
 
     handleStorageChange(changes, areaName) {
       if (areaName === "sync") {
-        const nextSettings = {
-          ...this.settings,
-          postLimit: changes.postLimit ? changes.postLimit.newValue : this.settings.postLimit,
-          enabled: changes.enabled ? changes.enabled.newValue : this.settings.enabled,
-          resetAfterMinutes: changes.resetAfterMinutes ? changes.resetAfterMinutes.newValue : this.settings.resetAfterMinutes,
-          lockoutMinutes: changes.lockoutMinutes ? changes.lockoutMinutes.newValue : this.settings.lockoutMinutes,
-          snoozeEnabled: changes.snoozeEnabled ? changes.snoozeEnabled.newValue : this.settings.snoozeEnabled,
-          snoozeMinutes: changes.snoozeMinutes ? changes.snoozeMinutes.newValue : this.settings.snoozeMinutes,
-          snoozePostCount: changes.snoozePostCount ? changes.snoozePostCount.newValue : this.settings.snoozePostCount,
-          snoozeLimitPerSession: changes.snoozeLimitPerSession ? changes.snoozeLimitPerSession.newValue : this.settings.snoozeLimitPerSession,
-          showCountdown: changes.showCountdown ? changes.showCountdown.newValue : this.settings.showCountdown,
-          limitMode: changes.limitMode ? changes.limitMode.newValue : this.settings.limitMode,
-          timeLimitMinutes: changes.timeLimitMinutes ? changes.timeLimitMinutes.newValue : this.settings.timeLimitMinutes,
-          pauseTimerWhenTabHidden: changes.pauseTimerWhenTabHidden ? changes.pauseTimerWhenTabHidden.newValue : this.settings.pauseTimerWhenTabHidden,
-          subredditMode: changes.subredditMode ? changes.subredditMode.newValue : this.settings.subredditMode,
-          subredditAllowlist: changes.subredditAllowlist ? changes.subredditAllowlist.newValue : this.settings.subredditAllowlist,
-          subredditBlocklist: changes.subredditBlocklist ? changes.subredditBlocklist.newValue : this.settings.subredditBlocklist,
-          warningEnabled: changes.warningEnabled ? changes.warningEnabled.newValue : this.settings.warningEnabled,
-          warningThresholdPercent: changes.warningThresholdPercent ? changes.warningThresholdPercent.newValue : this.settings.warningThresholdPercent
-        };
+        const nextSettings = { ...this.settings };
+        for (const key of Object.keys(DEFAULT_SETTINGS)) {
+          if (changes[key]) {
+            nextSettings[key] = changes[key].newValue;
+          }
+        }
 
         this.settings = normalizeSettings(nextSettings);
 
@@ -687,11 +673,13 @@
       const blocklist = new Set(this.settings.subredditBlocklist);
 
       if (this.settings.subredditMode === "only_listed") {
-        return routeNames.some((name) => allowlist.has(name));
+        return [...routeNames, ...getMultiredditParts(this.currentRoute)].some((name) => allowlist.has(name));
       }
 
       if (this.settings.subredditMode === "exclude_listed") {
-        return !routeNames.some((name) => blocklist.has(name));
+        // A multireddit is exempt only when it is listed itself or every subreddit in it is listed.
+        const parts = getMultiredditParts(this.currentRoute);
+        return !(routeNames.some((name) => blocklist.has(name)) || (parts.length > 1 && parts.every((name) => blocklist.has(name))));
       }
 
       return true;
@@ -1367,6 +1355,11 @@
 
   function getRedditRoute(pathname = window.location.pathname) {
     return getRouteInfo(pathname).type;
+  }
+
+  // "/r/pics+aww" is limited when any listed subreddit is in it and exempt only when all are.
+  function getMultiredditParts(route) {
+    return route.key.startsWith("subreddit:") ? route.key.slice("subreddit:".length).split("+") : [];
   }
 
   function getRouteRuleNames(route) {
