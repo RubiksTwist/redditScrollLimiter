@@ -32,6 +32,21 @@ This creates a clean `dist/` folder with only store-loadable extension assets:
 
 Do not upload the project root to the Chrome Web Store. The project root includes tests, artifacts, docs, and research notes.
 
+## Chrome Web Store
+
+`scripts/webstore.js` reads the store numbers and publishes new packages through the Chrome Web Store API. It needs the service account key in `CHROME_WEBSTORE_KEY`.
+
+```powershell
+node scripts/webstore.js stats 28
+node scripts/webstore.js status
+node scripts/webstore.js upload release/reddit-scroll-limiter-1.0.3.zip
+node scripts/webstore.js submit
+```
+
+`upload` only saves a draft. `submit` sends it to review, and Google publishes it once it is approved. The API can't change the store description or the screenshots, so edit those in the developer dashboard before you submit.
+
+In `stats`, `installs` is close to the number of active users every day, so don't read it as new installs per day.
+
 ## Release-Readiness Test
 
 ```powershell
