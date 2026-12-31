@@ -103,11 +103,11 @@ The test writes screenshots of the popup (default, after a save, each disclosure
 npm run test:live
 ```
 
-Known gap in 1.0.2: this script still expects the in-feed card, which 1.0.2 removed, and reads the dialog's text and buttons from the page DOM, but they now live in the overlay's shadow root (`document.getElementById("reddit-scroll-limiter-overlay").shadowRoot`). It fails until it is updated. It also failed on 1.0.1, because nothing ever showed the card.
-
 This is an on-demand live-site test. It uses public Reddit pages anonymously and does not inject fake posts, replace Reddit's DOM, use credentials, or rely on saved cookies. It configures the extension with a low post limit through the real popup/extension storage, then validates the limiter against actual rendered Reddit posts.
 
 Because this hits the live Reddit website, failures can come from network issues, Reddit outages, anti-bot pages, consent/interstitial pages, or markup changes. For that reason, this test is intended for local validation rather than a hard CI gate.
+
+A Reddit page that shows no posts, such as a bot check, is a skip and not a failure. The run still prints `"ok": true` and exits with code 0. Read `skips` in the output before you count the run as a pass. If `livePosts.modern` is empty, the break dialog was not checked on modern Reddit.
 
 The test checks:
 
@@ -115,11 +115,11 @@ The test checks:
 - `https://www.reddit.com/r/popular/` renders real post candidates
 - real post IDs/permalinks are collected from Reddit DOM
 - at least five distinct real posts cross the viewport while scrolling
-- modern Reddit shows `#reddit-scroll-limiter-feed-card` after a real feed post with `You have scrolled through 5 posts`
-- downward scroll remains blocked while the modern in-feed card is active
-- Back to viewed posts clears the modern in-feed card path
+- the break dialog in the shadow root of `#reddit-scroll-limiter-overlay` says `You've scrolled through 5 posts` and has a **Return to viewed posts** button
+- scrolling down stays locked while the dialog is open
+- **Return to viewed posts** closes the dialog and moves back up to the viewed posts
+- the dialog comes back when you scroll down to the limit again
 - optional `https://old.reddit.com/r/popular/` coverage activates at three real posts or soft-skips with a reason
-- old Reddit never creates `#reddit-scroll-limiter-feed-card` and keeps using the overlay fallback
 
 The test writes screenshots to:
 
