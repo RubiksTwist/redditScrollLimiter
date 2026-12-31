@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Reddit Scroll Limiter",
-  "version": "1.0.2",
-  "description": "Limit infinite Reddit scrolling with an adjustable viewed-post limit.",
+  "version": "1.0.3",
+  "description": "Stop doomscrolling Reddit. Set a post or time limit, and Reddit's infinite scroll pauses for a break when you reach it.",
   "permissions": [
     "storage"
   ],
