@@ -378,6 +378,25 @@ button:active {
   text-align: center;
 }
 
+.feedback-links {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.feedback-links a {
+  border-radius: 2px;
+  color: var(--muted);
+  transition: color 150ms var(--ease);
+}
+
+.feedback-links a:hover {
+  color: var(--ink);
+}
+
+a:focus-visible,
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,

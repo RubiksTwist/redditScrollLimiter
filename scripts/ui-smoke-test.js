@@ -16,6 +16,7 @@ const POPUP_MAX_HEIGHT = 600;
 // redirects logged-out automation to /login, where the limiter never starts.
 const FIXTURE_ORIGIN = "https://www.reddit.com";
 const BREAK_LINK_URL = "https://example.com/todo";
+const STORE_URL = "https://chromewebstore.google.com/detail/reddit-scroll-limiter/bcopejcpidfjbmljckhagbildkhfkemb";
 const DEFAULT_TEST_SETTINGS = {
   postLimit: 100,
   enabled: true,
@@ -69,6 +70,7 @@ async function main() {
       screenshots: [...popup.screenshots, light.screenshot, dark.screenshot],
       checks: [
         "popup fits 320x600 with no scroll in the default state",
+        "rate and report links are visible and open the store listing in a new tab",
         "save confirmation appears in the heading of the changed section, inside the viewport",
         "listed feeds stay visible and keep their value in every mode",
         "reset session needs a second click",
@@ -108,13 +110,18 @@ async function testPopupUi(extensionId) {
       return Boolean(element) && element.getClientRects().length > 0;
     };
     const bottom = (id) => Math.round(document.getElementById(id).getBoundingClientRect().bottom);
+    const link = (id) => {
+      const element = document.getElementById(id);
+      return { visible: visible(id), href: element.href, target: element.target };
+    };
     return {
       title: document.querySelector("h1")?.textContent || "",
       width: Math.round(document.body.getBoundingClientRect().width),
       scrollWidth: document.documentElement.scrollWidth,
       scrollHeight: document.documentElement.scrollHeight,
       switchInHeader: Boolean(document.querySelector("header #enabled")),
-      bottoms: { enabled: bottom("enabled"), resetBtn: bottom("resetBtn"), lockoutMinutes: bottom("lockoutMinutes") },
+      bottoms: { enabled: bottom("enabled"), resetBtn: bottom("resetBtn"), lockoutMinutes: bottom("lockoutMinutes"), rateLink: bottom("rateLink"), reportLink: bottom("reportLink") },
+      links: { rate: link("rateLink"), report: link("reportLink") },
       applyButtonPresent: Boolean(document.getElementById("applyBtn")),
       primaryButtons: document.querySelectorAll(".primary-button").length,
       openGroups: document.querySelectorAll("details[open]").length,
@@ -155,6 +162,10 @@ async function testPopupUi(extensionId) {
   assert(initial.scrollWidth <= POPUP_WIDTH, "Popup has horizontal overflow.");
   assert(initial.scrollHeight <= POPUP_MAX_HEIGHT, `Default popup needs ${initial.scrollHeight}px, more than Chrome's ${POPUP_MAX_HEIGHT}px popup limit.`);
   assert(Object.values(initial.bottoms).every((bottom) => bottom <= POPUP_MAX_HEIGHT), `Controls sit below the fold: ${JSON.stringify(initial.bottoms)}.`);
+  for (const [name, href] of [["rate", `${STORE_URL}/reviews`], ["report", `${STORE_URL}/support`]]) {
+    const link = initial.links[name];
+    assert(link.visible && link.href === href && link.target === "_blank", `The ${name} link is wrong: ${JSON.stringify(link)}.`);
+  }
   assert(initial.switchInHeader, "The on/off switch should sit in the header.");
   assert(!initial.applyButtonPresent, "The apply-and-refresh button should be gone.");
   assert(initial.openGroups === 0, "Disclosures should start closed.");

@@ -134,7 +134,9 @@ function validateNoReleaseResidue() {
       assert(!text.includes(pattern), `Forbidden release residue "${pattern}" found in ${relative}.`);
     }
 
-    if (/\b(src|href)=["']https?:\/\//i.test(text)) {
+    // A link the user clicks loads nothing into the extension, so <a> tags may point to the web.
+    const withoutAnchors = text.replace(/<a\s[^>]*>/gi, "");
+    if (/\b(src|href)=["']https?:\/\//i.test(withoutAnchors)) {
       throw new Error(`Remote script/style URL found in ${relative}.`);
     }
   }
